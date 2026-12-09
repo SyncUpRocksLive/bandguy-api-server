@@ -117,11 +117,26 @@ public class UserJamController(
     public async Task<ActionResult<ApiResponseDefault>> SendMessages(string channelIdentifier, [FromBody] MessageItemRequest data, CancellationToken token)
     {
         var sender = this.GetApiPrincipal();
+        _logger.LogInformation(
+            "Received jam message {MessageType} from user {FromUserId}, connection {FromConnectionIdentifier}, for user {ToUserId}, connection {ToConnectionIdentifier}, in channel {ChannelIdentifier}.",
+            data.MessageData.Type,
+            sender.UserId,
+            data.FromUserConnectionIdentifier,
+            data.ToUserId,
+            data.ToUserConnectionIdentifier,
+            channelIdentifier);
+
         if (await _userMappingCache.FindUserFromExternalGuid(data.ToUserId, token) == null)
+        {
+            _logger.LogWarning("Rejected jam message: recipient user {ToUserId} was not found.", data.ToUserId);
             return BadRequest(new ApiResponseDefault(false, "No 'to' User Found"));
+        }
 
         if (findChannelByIdentifier(channelIdentifier) == null)
+        {
+            _logger.LogWarning("Rejected jam message for unknown channel {ChannelIdentifier}.", channelIdentifier);
             return BadRequest(new ApiResponseBase<MessageItem[]>(false, null, "No Channel"));
+        }
 
         // FUTURE: Examine message type/data/size.
 
@@ -134,7 +149,23 @@ public class UserJamController(
             data.SentUtc,
             data.MessageData);
 
-        PushMessage(channelIdentifier, data.ToUserId.ToString(), data.ToUserConnectionIdentifier, storedMessage);
+        var delivered = PushMessage(channelIdentifier, data.ToUserId.ToString(), data.ToUserConnectionIdentifier, storedMessage);
+        if (delivered)
+        {
+            _logger.LogDebug(
+                "Queued jam message {MessageType} for user {ToUserId} in channel {ChannelIdentifier}.",
+                data.MessageData.Type,
+                data.ToUserId,
+                channelIdentifier);
+        }
+        else
+        {
+            _logger.LogWarning(
+                "Could not deliver jam message {MessageType} to user {ToUserId} in channel {ChannelIdentifier}: no SSE listener is registered.",
+                data.MessageData.Type,
+                data.ToUserId,
+                channelIdentifier);
+        }
 
         return new ApiResponseDefault();
     }
@@ -200,13 +231,32 @@ public class UserJamController(
         {
             var userId = this.GetApiPrincipal().UserId.ToString();
             var reader = RegisterUser(channelIdentifier, userId, connectionIdentifier);
+            _logger.LogInformation(
+                "SSE listener registered for user {UserId}, connection {ConnectionIdentifier}, channel {ChannelIdentifier}.",
+                userId,
+                connectionIdentifier,
+                channelIdentifier);
 
             try
             {
+                // Flush the SSE response immediately so clients can observe `open` before the first peer message.
+                yield return new SseItem<string>(
+                    data: "ready",
+                    eventType: "ready"
+                );
+
                 // Await items as they are pushed by other callers!
                 // This blocks efficiently without CPU overhead until data arrives.
                 await foreach (var message in reader.ReadAllAsync(ct))
                 {
+                    _logger.LogInformation(
+                        "Sending SSE message {MessageType} from user {FromUserId} to user {ToUserId}, connection {ConnectionIdentifier}, channel {ChannelIdentifier}.",
+                        message.MessageData.Type,
+                        message.FromUserId,
+                        message.ToUserId,
+                        connectionIdentifier,
+                        channelIdentifier);
+
                     yield return new SseItem<string>(
                         data: JsonSerializer.Serialize(message),
                         eventType: "message"
@@ -220,6 +270,12 @@ public class UserJamController(
             {
                 // Ensure cleanup when the client disconnects or tab closes
                 UnregisterUser(channelIdentifier, userId, connectionIdentifier);
+                _logger.LogInformation(
+                    "SSE listener unregistered for user {UserId}, connection {ConnectionIdentifier}, channel {ChannelIdentifier}. Cancellation requested: {CancellationRequested}.",
+                    userId,
+                    connectionIdentifier,
+                    channelIdentifier,
+                    ct.IsCancellationRequested);
             }
         }
 
