@@ -16,7 +16,7 @@ VALUES (
         "Region": "us-east-1", 
         "ServiceURL": "http://127.0.0.1:9090", 
         "ForcePathStyle": true, 
-        "AccessKey": "test", 
-        "Secret": "test" 
+        "AccessKey": "rustfsadmin", 
+        "Secret": "rustfsadmin123" 
     }'
 );

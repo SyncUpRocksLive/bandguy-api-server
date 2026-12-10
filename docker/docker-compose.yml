@@ -43,21 +43,54 @@ services:
     networks:
       - syncup-network
 
+  # 1. Fixes volume ownership (UID 10001) once on startup, then exits
+  bg-s3-perms:
+    image: busybox:latest
+    command: ["sh", "-c", "chown -R 10001:10001 /data"]
+    volumes:
+      - bg-s3data:/data
+
   bg-s3mock:
     container_name: bg-s3mock
-    image: adobe/s3mock:latest
+    image: rustfs/rustfs:latest
+    depends_on:
+      bg-s3-perms:
+        condition: service_completed_successfully
     ports:
-      - 9090:9090
+      - "9090:9000"   # Maps host 9090 -> container S3 API 9000
+      - "9002:9001"   # Web Console UI http://localhost:9002 rustfsadmin rustfsadmin123
     environment:
-     - COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=data
-     - retainFilesOnExit=true     # Tells S3Mock not to clean up the directory when shutting down
-     - root=/s3mock_data          # Defines a hardcoded directory for data inside the container
+      - RUSTFS_ACCESS_KEY=rustfsadmin
+      - RUSTFS_SECRET_KEY=rustfsadmin123
+      - RUSTFS_ADDRESS=:9000
+      - RUSTFS_CONSOLE_ADDRESS=:9001
+      - RUSTFS_CONSOLE_ENABLE=true
+      - RUSTFS_VOLUMES=/data
     volumes:
-      - bg-s3data:/s3mock_data
+      - bg-s3data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9000/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: 128M
+    networks:
+      - syncup-network
+
+  # 3. Auto-creates the "data" bucket once RustFS is healthy, then exits
+  bg-s3-init:
+    image: rustfs/rc:latest
+    depends_on:
+      bg-s3mock:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        rc alias set local http://bg-s3mock:9000 rustfsadmin rustfsadmin123
+        rc mb --ignore-existing local/data
     networks:
       - syncup-network
 
