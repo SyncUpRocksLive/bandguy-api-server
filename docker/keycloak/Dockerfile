@@ -6,7 +6,7 @@ RUN curl -L https://repo1.maven.org/maven2/io/phasetwo/keycloak/keycloak-magic-l
     -o /tmp/keycloak-magic-link.jar
 
 # Stage 1: Build & Optimize
-FROM quay.io/keycloak/keycloak:latest as builder
+FROM quay.io/keycloak/keycloak:26.8.2 as builder
 
 # Build-time options
 ENV KC_DB=postgres

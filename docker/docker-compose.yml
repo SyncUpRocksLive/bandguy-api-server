@@ -149,7 +149,7 @@ services:
       - syncup-network
 
   bg-traefik:
-    image: traefik:latest
+    image: traefik:v3.8.1
     command:
       - "--api.insecure=true" # Enables dashboard at http://localhost:8080
       - "--providers.docker=false"
