@@ -19,7 +19,7 @@ COPY --from=fetcher /tmp/keycloak-magic-link.jar /opt/keycloak/providers
 RUN /opt/keycloak/bin/kc.sh build
 
 # Stage 2: Final runtime image
-FROM quay.io/keycloak/keycloak:latest
+FROM quay.io/keycloak/keycloak:26.8.2
 COPY --from=builder /opt/keycloak/ /opt/keycloak/
 
 # Use --optimized to skip the build step at container startup
