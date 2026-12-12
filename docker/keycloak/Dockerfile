@@ -6,7 +6,7 @@ RUN curl -L https://repo1.maven.org/maven2/io/phasetwo/keycloak/keycloak-magic-l
     -o /tmp/keycloak-magic-link.jar
 
 # Stage 1: Build & Optimize
-FROM quay.io/keycloak/keycloak:26.8.2 as builder
+FROM quay.io/keycloak/keycloak:26.8.2 AS builder
 
 # Build-time options
 ENV KC_DB=postgres
@@ -21,6 +21,7 @@ RUN /opt/keycloak/bin/kc.sh build
 # Stage 2: Final runtime image
 FROM quay.io/keycloak/keycloak:26.8.2
 COPY --from=builder /opt/keycloak/ /opt/keycloak/
+COPY keycloak/themes/syncup /opt/keycloak/themes/syncup
 
 # Use --optimized to skip the build step at container startup
 # Note: Hostname and DB connection info will still come from your Compose env vars

@@ -10,7 +10,7 @@
   "verifyEmail": true,
   "rememberMe": true,
   "emailTheme": "keycloak",
-  "loginTheme": "keycloak",
+  "loginTheme": "syncup",
   "smtpServer": {
     "host": "bg-mailhog",
     "port": "1025",

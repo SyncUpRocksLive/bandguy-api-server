@@ -1,0 +1,259 @@
+@import url("https://fonts.googleapis.com/css2?family=Anton&family=Bungee&family=Courier+Prime:wght@400;700&family=Rye&display=swap");
+
+:root {
+  --stage-blue: #213547;
+  --stage-deep: #0b1824;
+  --stage-panel: rgba(7, 20, 31, 0.94);
+  --amber: #f59e0b;
+  --amber-bright: #ffc14a;
+  --cream: #f5f5f4;
+  --muted: #cbd5dc;
+  --line: rgba(245, 158, 11, 0.38);
+  --danger: #ff8a80;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-width: 0;
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  color: var(--cream);
+  font-family: "Courier Prime", monospace;
+  background:
+    linear-gradient(rgba(5, 18, 29, 0.42), rgba(5, 18, 29, 0.72)),
+    url("../img/background.jpg") center / cover fixed no-repeat,
+    var(--stage-blue);
+}
+
+.syncup-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 32px 16px;
+}
+
+.syncup-card {
+  width: min(440px, 100%);
+  padding: 34px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--stage-panel);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(6px);
+}
+
+.syncup-brand {
+  margin-bottom: 28px;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.syncup-eyebrow {
+  margin: 0 0 8px;
+  color: var(--amber);
+  font-family: "Bungee", cursive;
+  font-size: 12px;
+  letter-spacing: 0.28em;
+}
+
+.syncup-brand h1 {
+  margin: 0;
+  color: var(--cream);
+  font-family: "Rye", serif;
+  font-size: clamp(36px, 9vw, 52px);
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  text-shadow: 0 5px 0 rgba(69, 26, 3, 0.9);
+}
+
+.syncup-brand h1 span {
+  color: var(--amber);
+  font-style: italic;
+}
+
+.syncup-brand h1 em {
+  display: block;
+  margin-top: 14px;
+  color: var(--amber-bright);
+  font-family: "Bungee", cursive;
+  font-size: 15px;
+  font-style: normal;
+  letter-spacing: 0.24em;
+  text-shadow: none;
+}
+
+.syncup-form-title {
+  margin-bottom: 20px;
+}
+
+.syncup-form-title h2 {
+  margin: 0 0 6px;
+  font-family: "Anton", sans-serif;
+  font-size: 28px;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.syncup-form-title p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.syncup-social,
+.syncup-field,
+#kc-form-login {
+  display: grid;
+  gap: 14px;
+}
+
+.syncup-field label,
+.syncup-remember {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.syncup-field input {
+  width: 100%;
+  min-height: 48px;
+  border: 1px solid rgba(203, 213, 220, 0.34);
+  border-radius: 4px;
+  padding: 10px 12px;
+  color: var(--cream);
+  background: rgba(255, 255, 255, 0.07);
+  font: inherit;
+  outline: none;
+}
+
+.syncup-field input:focus {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.16);
+}
+
+.syncup-primary {
+  min-height: 50px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--amber);
+  border-radius: 3px;
+  padding: 12px 18px;
+  color: var(--amber-bright);
+  background: rgba(12, 24, 36, 0.86);
+  font-family: "Bungee", cursive;
+  font-size: 14px;
+  text-decoration: none;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: 160ms ease;
+}
+
+.syncup-primary:hover,
+.syncup-primary:focus-visible {
+  color: var(--stage-deep);
+  background: var(--amber);
+  box-shadow: 0 0 24px rgba(245, 158, 11, 0.24);
+}
+
+.syncup-reset {
+  text-align: right;
+}
+
+.syncup-reset a,
+.syncup-home a {
+  color: var(--muted);
+  font-size: 13px;
+  text-underline-offset: 4px;
+}
+
+.syncup-reset a:hover,
+.syncup-home a:hover {
+  color: var(--amber-bright);
+}
+
+.syncup-remember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.syncup-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0;
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: uppercase;
+}
+
+.syncup-divider::before,
+.syncup-divider::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: rgba(203, 213, 220, 0.22);
+}
+
+.syncup-message,
+.syncup-error-title {
+  margin-bottom: 18px;
+  border-left: 3px solid var(--amber);
+  padding: 12px 14px;
+  background: rgba(245, 158, 11, 0.09);
+  line-height: 1.45;
+}
+
+.syncup-message-error,
+.syncup-error-title {
+  border-left-color: var(--danger);
+  color: #ffe7e4;
+  background: rgba(255, 138, 128, 0.09);
+}
+
+.syncup-info {
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.syncup-home {
+  margin-top: 24px;
+  border-top: 1px solid rgba(203, 213, 220, 0.16);
+  padding-top: 18px;
+  text-align: center;
+}
+
+@media (max-width: 480px) {
+  .syncup-shell {
+    align-items: start;
+    padding: 12px;
+  }
+
+  .syncup-card {
+    padding: 24px 18px;
+  }
+
+  .syncup-brand {
+    margin-bottom: 22px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
