@@ -66,41 +66,75 @@ public class UserJamController(
         MessageBody MessageData
     );
 
-    // Each channel has a queue of messages for each user. This is a simple in-memory queue for now, but will be replaced with a more robust solution in the future.
-    private static ConcurrentDictionary<string, ConcurrentDictionary<string, Channel<MessageItem>>> _channelMessages = new();
+    /// <summary>
+    /// Event pushed over a jam SSE stream. <see cref="EventType"/> becomes the SSE event name:
+    /// `message` for peer messages, `ready`/`host-changed` for channel state snapshots. <see cref="Data"/> is the
+    /// already-serialized SSE payload so it is produced once, not once per stream/connection.
+    /// </summary>
+    public record JamChannelEvent(string EventType, string Data);
 
-    private static ChannelReader<MessageItem> RegisterUser(string channelIdentifier, string userId, string connectionIdentifier)
+    // Each channel has a queue of events for each connection. This is a simple in-memory queue for now, but will be replaced with a more robust solution in the future.
+    private static ConcurrentDictionary<string, ConcurrentDictionary<string, Channel<JamChannelEvent>>> _channelMessages = new();
+
+    private static string ConnectionKey(string userId, string connectionIdentifier) => $"{userId}:{connectionIdentifier}";
+
+    private static ChannelReader<JamChannelEvent> RegisterUser(string channelIdentifier, string userId, string connectionIdentifier)
     {
-        var jamConnections = _channelMessages.GetOrAdd(channelIdentifier, static _ => new ConcurrentDictionary<string, Channel<MessageItem>>());
+        var jamConnections = _channelMessages.GetOrAdd(channelIdentifier, static _ => new ConcurrentDictionary<string, Channel<JamChannelEvent>>());
 
-        var channel = Channel.CreateBounded<MessageItem>(new BoundedChannelOptions(100)
+        var channel = Channel.CreateBounded<JamChannelEvent>(new BoundedChannelOptions(100)
         {
             SingleWriter = false,
             SingleReader = true,
             FullMode = BoundedChannelFullMode.DropOldest
         });
 
-        jamConnections[$"{userId}:{connectionIdentifier}"] = channel;
+        jamConnections[ConnectionKey(userId, connectionIdentifier)] = channel;
         return channel.Reader;
+    }
+
+    /// <summary>
+    /// True when this connection currently has a live SSE listener registered for the channel.
+    /// NOTE: without an SSE heartbeat this can be a ghost (half-open connection). Ghosts are accepted for now:
+    /// the owning account can always delete the channel and start a new jam.
+    /// </summary>
+    private static bool IsConnectionRegistered(string channelIdentifier, string userId, string connectionIdentifier)
+    {
+        return _channelMessages.TryGetValue(channelIdentifier, out var jamConnections)
+            && jamConnections.ContainsKey(ConnectionKey(userId, connectionIdentifier));
     }
 
     public void UnregisterUser(string channelIdentifier, string userId, string connectionIdentifier)
     {
-        var jamConnections = _channelMessages.GetOrAdd(channelIdentifier, static _ => new ConcurrentDictionary<string, Channel<MessageItem>>());
+        var jamConnections = _channelMessages.GetOrAdd(channelIdentifier, static _ => new ConcurrentDictionary<string, Channel<JamChannelEvent>>());
 
-        if (jamConnections.TryRemove($"{userId}:{connectionIdentifier}", out var channel))
+        if (jamConnections.TryRemove(ConnectionKey(userId, connectionIdentifier), out var channel))
             channel.Writer.Complete();
 
     }
 
     public bool PushMessage(string channelIdentifier, string userId, string connectionIdentifier, MessageItem message)
     {
-        var jamConnections = _channelMessages.GetOrAdd(channelIdentifier, static _ => new ConcurrentDictionary<string, Channel<MessageItem>>());
+        var jamConnections = _channelMessages.GetOrAdd(channelIdentifier, static _ => new ConcurrentDictionary<string, Channel<JamChannelEvent>>());
 
-        if (jamConnections.TryGetValue($"{userId}:{connectionIdentifier}", out var channel))
-            return channel.Writer.TryWrite(message);
+        if (jamConnections.TryGetValue(ConnectionKey(userId, connectionIdentifier), out var channel))
+            return channel.Writer.TryWrite(new JamChannelEvent("message", JsonSerializer.Serialize(message)));
 
         return false; // User is not connected/listening right now
+    }
+
+    /// <summary>
+    /// Push a system event (channel state, not a peer message) to every live connection in the channel.
+    /// The payload is serialized once and the same event instance is queued for every connection.
+    /// </summary>
+    private static void BroadcastSystemEvent(string channelIdentifier, string eventType, JsonNode data)
+    {
+        if (!_channelMessages.TryGetValue(channelIdentifier, out var jamConnections))
+            return;
+
+        var evt = new JamChannelEvent(eventType, data.ToJsonString());
+        foreach (var connection in jamConnections.Values)
+            connection.Writer.TryWrite(evt);
     }
 
     private static JamChannelDetail? findChannelByIdentifier(string channelIdentifier)
@@ -189,11 +223,18 @@ public class UserJamController(
     {
         public string TierName { get; set; } = TierLimitsOptions.DefaultTierName;
         public int ClientsPerJam { get; set; }
+        /// <summary>
+        /// Connection currently holding host ownership for this channel. Signals from guests target this connection.
+        /// </summary>
         public string ConnectionIdentifier { get; set; } = "";
         public string Identifier { get; set; } = "";
         public Guid? HostUser { get; set; }
         public string HostUserName { get; set; } = "";
         public long? Timestamp { get; set; }
+        /// <summary>
+        /// Incremented every time host ownership moves to a different connection. Clients ignore older epochs.
+        /// </summary>
+        public int OwnershipEpoch { get; set; }
     };
 
     public record JamChannelDetailCreate(
@@ -224,21 +265,83 @@ public class UserJamController(
         if (channel.HostUser != user.UserId && channel.Code != code)
             return BadRequest(new ApiResponseBase<JamChannelDetail>(false, null, "Invalid Code"));
 
-        if (channel.HostUser == user.UserId)
+        if (channel.HostUser != user.UserId)
         {
-            var tierName = User.FindFirst(TierLimitsOptions.TierClaimType)?.Value;
-            var limits = _tierLimits.CurrentValue.ForTier(tierName);
-            var userChannels = getChannelsList(user.UserId);
-
-            lock (userChannels)
-            {
-                channel.ConnectionIdentifier = connectionIdentifier;
-                channel.TierName = string.IsNullOrWhiteSpace(tierName) ? TierLimitsOptions.DefaultTierName : tierName;
-                channel.ClientsPerJam = limits.ClientsPerJam;
-            }
+            // Non-owner: plain player join. Ownership is never touched.
+            return new ApiResponseBase<JamChannelDetail>(true, CloneForParticipant(channel, channel.Code));
         }
 
-        return new ApiResponseBase<JamChannelDetail>(true, channel);
+        // Owner account. Membership alone decides: if the current owner connection has no live SSE listener this join
+        // takes ownership (host rejoin, or take-over after the host was lost); if it is still live the caller is
+        // delegated and ownership stays put. Nothing is ever forced - host migration is cooperative (see #7).
+        var tierName = User.FindFirst(TierLimitsOptions.TierClaimType)?.Value;
+        var limits = _tierLimits.CurrentValue.ForTier(tierName);
+        var userChannels = getChannelsList(user.UserId);
+        JamChannelDetail view;
+        var ownershipChanged = false;
+
+        lock (userChannels)
+        {
+            channel.TierName = string.IsNullOrWhiteSpace(tierName) ? TierLimitsOptions.DefaultTierName : tierName;
+            channel.ClientsPerJam = limits.ClientsPerJam;
+
+            if (channel.ConnectionIdentifier != connectionIdentifier)
+            {
+                var previousOwnerConnection = channel.ConnectionIdentifier;
+                var ownerConnectionLive = IsConnectionRegistered(channelIdentifier, user.UserId.ToString(), previousOwnerConnection);
+
+                if (ownerConnectionLive)
+                {
+                    _logger.LogInformation(
+                        "Owner-account join for channel {ChannelIdentifier} from connection {ConnectionIdentifier} delegated to guest: owner connection {OwnerConnectionIdentifier} is still live.",
+                        channelIdentifier, connectionIdentifier, previousOwnerConnection);
+                }
+                else
+                {
+                    channel.ConnectionIdentifier = connectionIdentifier;
+                    channel.OwnershipEpoch++;
+                    ownershipChanged = true;
+                    _logger.LogInformation(
+                        "Owner connection for channel {ChannelIdentifier} moved from {PreviousConnectionIdentifier} to {ConnectionIdentifier} (epoch {OwnershipEpoch}).",
+                        channelIdentifier, previousOwnerConnection, connectionIdentifier, channel.OwnershipEpoch);
+                }
+            }
+
+            view = CloneForParticipant(channel, channel.Code);
+        }
+
+        if (ownershipChanged)
+        {
+            BroadcastSystemEvent(channelIdentifier, "host-changed", new JsonObject
+            {
+                ["hostUser"] = channel.HostUser?.ToString(),
+                ["hostConnectionIdentifier"] = channel.ConnectionIdentifier,
+                ["ownershipEpoch"] = channel.OwnershipEpoch,
+                ["reason"] = "host-rejoined"
+            });
+        }
+
+        return new ApiResponseBase<JamChannelDetail>(true, view);
+    }
+
+    /// <summary>
+    /// Copy of a channel as returned to one caller: carries the code only when the caller is allowed to see it and
+    /// never leaks a reference to the stored (mutable) channel. Roles are a client-side concept - the API reports
+    /// only ownership facts (hostUser, owner connection, epoch).
+    /// </summary>
+    private static JamChannelDetail CloneForParticipant(JamChannelDetail channel, string code)
+    {
+        return new JamChannelDetail(channel.FriendlyName, code)
+        {
+            TierName = channel.TierName,
+            ClientsPerJam = channel.ClientsPerJam,
+            ConnectionIdentifier = channel.ConnectionIdentifier,
+            Identifier = channel.Identifier,
+            HostUser = channel.HostUser,
+            HostUserName = channel.HostUserName,
+            Timestamp = channel.Timestamp,
+            OwnershipEpoch = channel.OwnershipEpoch
+        };
     }
 
     [HttpGet("channel/join/{channelIdentifier}/{code}/{connectionIdentifier}/events")]
@@ -267,30 +370,32 @@ public class UserJamController(
             try
             {
                 // Flush the SSE response immediately so clients can observe `open` before the first peer message.
+                // The snapshot also tells the caller who the current host is (and whether that is them).
                 yield return new SseItem<string>(
-                    data: "ready",
+                    data: new JsonObject
+                    {
+                        ["channelIdentifier"] = channel.Identifier,
+                        ["hostUser"] = channel.HostUser?.ToString(),
+                        ["hostConnectionIdentifier"] = channel.ConnectionIdentifier,
+                        ["ownershipEpoch"] = channel.OwnershipEpoch
+                    }.ToJsonString(),
                     eventType: "ready"
                 );
 
                 // Await items as they are pushed by other callers!
                 // This blocks efficiently without CPU overhead until data arrives.
-                await foreach (var message in reader.ReadAllAsync(ct))
+                await foreach (var evt in reader.ReadAllAsync(ct))
                 {
-                    _logger.LogInformation(
-                        "Sending SSE message {MessageType} from user {FromUserId} to user {ToUserId}, connection {ConnectionIdentifier}, channel {ChannelIdentifier}.",
-                        message.MessageData.Type,
-                        message.FromUserId,
-                        message.ToUserId,
+                    _logger.LogTrace(
+                        "Sending SSE event {EventType} to connection {ConnectionIdentifier} on channel {ChannelIdentifier}.",
+                        evt.EventType,
                         connectionIdentifier,
                         channelIdentifier);
 
                     yield return new SseItem<string>(
-                        data: JsonSerializer.Serialize(message),
-                        eventType: "message"
-                    )
-                    {
-                        EventId = message.SentUtc.ToString()
-                    };
+                        data: evt.Data,
+                        eventType: evt.EventType
+                    );
                 }
             }
             finally
@@ -346,7 +451,7 @@ public class UserJamController(
 
             userChannels.Add(detail);
 
-            return new ApiResponseBase<JamChannelDetail>(true, detail);
+            return new ApiResponseBase<JamChannelDetail>(true, CloneForParticipant(detail, detail.Code));
         }
     }
 
