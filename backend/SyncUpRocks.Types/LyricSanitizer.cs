@@ -12,7 +12,13 @@ namespace SyncUpRocks.Types;
 /// Whitespace tidy-up (blank lines, trailing spaces) is not counted here - only genuinely invalid content.
 /// </param>
 /// <param name="Changed">True when the clean text differs from the input (line endings excluded).</param>
-public readonly record struct LyricSanitizeResult(string Text, int StrippedCharacters, bool Changed);
+/// <summary>
+/// Result of <see cref="LyricSanitizer.Sanitize"/>.
+/// <c>StrippedCharacters</c> counts only genuinely unsupported characters and is the only
+/// counter a caller may reject on; <c>NormalizedCharacters</c> counts characters that were
+/// accepted after mapping (typographic quotes, unicode spaces, invisible formatting)."
+/// </summary>
+public readonly record struct LyricSanitizeResult(string Text, int StrippedCharacters, int NormalizedCharacters, bool Changed);
 
 /// <summary>
 /// Lyric (LRC) sanitizer - server side double check of the frontend implementation.
@@ -41,6 +47,13 @@ public readonly record struct LyricSanitizeResult(string Text, int StrippedChara
 /// character, so it is stripped like any other junk and the caller rejects the upload on
 /// StrippedCharacters. UTF-16 content decodes to NUL-riddled text and is stripped the same
 /// way. One rule, no guessing.
+///
+/// Normalised rather than stripped (accepted, counted in NormalizedCharacters): typographic
+/// quotes, dashes and ellipses to ASCII, tabs and unicode spaces to a single space, unicode
+/// line separators to a line break, and zero-width / formatting characters (including a UTF-8
+/// byte order mark) removed. Lyrics pasted from a web page contain these; treating them as
+/// unsupported made a line with a curly apostrophe unsaveable. Only StrippedCharacters
+/// rejects an upload.
 ///
 /// Carriage returns are stripped as well: \n is the only line break, so CRLF (Windows)
 /// and lone CR endings both end up without a \r. Line-ending normalisation is never
@@ -76,6 +89,16 @@ public static partial class LyricSanitizer
     [GeneratedRegex(@"\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]|<\d{1,3}:\d{2}(?:[.:]\d{1,3})?(?:,[A-Za-z0-9#/+()°\-]+)?>|\{\d{1,3}:\d{2}(?:[.:]\d{1,3})?(?:,[A-Za-z0-9#/+()°\-]+)?\}")]
     private static partial Regex LrcToken();
 
+    /// <summary>
+    /// A whole metadata line: <c>[ar:Someone]</c>, <c>[re:www.example.com/lrc/maker]</c>,
+    /// <c>[length:04:53.40]</c>. Metadata values are plain text that is never rendered as markup,
+    /// so they may carry URLs and other punctuation the lyric body may not - but not <c>&lt;</c>
+    /// or <c>&gt;</c>: a value containing those does not match, and is then sanitised like lyric
+    /// text. Mirrors <c>LRC_METADATA_LINE_SOURCE</c> in LrcGrammar.ts.
+    /// </summary>
+    [GeneratedRegex(@"\[[A-Za-z][A-Za-z0-9 _-]*[ \t]*:[ \t]*[^\]\r\n<>]*\]", RegexOptions.Multiline)]
+    private static partial Regex LrcMetadataLine();
+
     /// <summary>Never writes a byte order mark, and invalid byte sequences throw instead of becoming U+FFFD.</summary>
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -108,23 +131,30 @@ public static partial class LyricSanitizer
     {
         if (string.IsNullOrEmpty(input))
         {
-            return new LyricSanitizeResult(string.Empty, 0, false);
+            return new LyricSanitizeResult(string.Empty, 0, 0, false);
         }
 
         var normalized = input.Replace("\r", string.Empty);
         var stripped = 0;
+        var normalizedCharacters = 0;
         var builder = new StringBuilder(normalized.Length);
         var position = 0;
 
-        // Keep recognised LRC tokens verbatim, sanitise everything around them.
-        foreach (Match match in LrcToken().Matches(normalized))
+        // Keep recognised LRC tokens and metadata lines verbatim, sanitise everything around
+        // them. Metadata lines are included because a real library had five files rejected only
+        // for the slashes in `[re:www.megalobiz.com/lrc/maker]`, which is legitimate LRC.
+        var protectedSpans = LrcToken().Matches(normalized)
+            .Concat(LrcMetadataLine().Matches(normalized))
+            .OrderBy(match => match.Index);
+
+        foreach (var match in protectedSpans)
         {
-            AppendSanitized(builder, normalized[position..match.Index], ref stripped);
+            AppendSanitized(builder, normalized[position..match.Index], ref stripped, ref normalizedCharacters);
             builder.Append(match.Value);
             position = match.Index + match.Length;
         }
 
-        AppendSanitized(builder, normalized[position..], ref stripped);
+        AppendSanitized(builder, normalized[position..], ref stripped, ref normalizedCharacters);
 
         // Trim each line and drop empty ones.
         var text = string.Join('\n', builder
@@ -133,7 +163,7 @@ public static partial class LyricSanitizer
             .Select(line => line.Trim())
             .Where(line => line.Length > 0));
 
-        return new LyricSanitizeResult(text, stripped, !string.Equals(text, normalized, StringComparison.Ordinal));
+        return new LyricSanitizeResult(text, stripped, normalizedCharacters, !string.Equals(text, normalized, StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -201,7 +231,7 @@ public static partial class LyricSanitizer
             && (AllowedLrcCharacters.Contains((char)rune.Value) || AllowedPunctuation.Contains((char)rune.Value));
     }
 
-    private static void AppendSanitized(StringBuilder builder, string text, ref int stripped)
+    private static void AppendSanitized(StringBuilder builder, string text, ref int stripped, ref int normalizedCharacters)
     {
         if (text.Length == 0)
         {
@@ -210,16 +240,23 @@ public static partial class LyricSanitizer
 
         foreach (var rune in text.EnumerateRunes())
         {
-            if (rune.Value == '\n')
+            if (rune.Value == '\n' || IsLineSeparator(rune))
             {
                 builder.Append('\n');
+                if (rune.Value != '\n')
+                {
+                    normalizedCharacters++;
+                }
+
                 continue;
             }
 
-            if (rune.Value == '\t' || rune.Value == 0x00A0)
+            // Accepted after cleaning: curly quotes, unicode spaces, zero-width junk. Counting
+            // these as stripped characters is what rejected lyrics pasted from a web page.
+            if (TryNormalize(rune, out var replacement))
             {
-                builder.Append(' ');
-                stripped++;
+                builder.Append(replacement);
+                normalizedCharacters++;
                 continue;
             }
 
@@ -230,6 +267,55 @@ public static partial class LyricSanitizer
             }
 
             stripped++;
+        }
+    }
+
+    /// <summary>Unicode line separators become the one line break the format understands.</summary>
+    private static bool IsLineSeparator(Rune rune) => rune.Value is 0x2028 or 0x2029;
+
+    /// <summary>
+    /// Maps a character to its stored form. Mirrors <c>normalizeLyricCharacter</c> in
+    /// bandguy-frontend-web/packages/shared/src/parsers/lyrics/LyricSanitizer.ts - typographic
+    /// quotes and dashes to ASCII, unicode spaces to a single space, invisible formatting
+    /// characters (including a UTF-8 byte order mark) dropped.
+    /// </summary>
+    private static bool TryNormalize(Rune rune, out string replacement)
+    {
+        switch (rune.Value)
+        {
+            // Unicode spaces, and tabs.
+            case '\t' or 0x00A0 or 0x1680 or 0x202F or 0x205F or 0x3000 or (>= 0x2000 and <= 0x200A):
+                replacement = " ";
+                return true;
+
+            // Zero-width / formatting characters carry no lyric content. U+FEFF is included:
+            // files are assumed to be UTF-8, so a BOM is just an invisible character, not an
+            // encoding hint to act on.
+            case 0x00AD or 0x200B or 0x200C or 0x200D or 0x2060 or 0xFEFF:
+                replacement = string.Empty;
+                return true;
+
+            // Typographic apostrophes and quotes.
+            case 0x2018 or 0x2019 or 0x201A or 0x201B or 0x2032:
+                replacement = "'";
+                return true;
+
+            case 0x201C or 0x201D or 0x201E or 0x201F or 0x2033:
+                replacement = "\"";
+                return true;
+
+            // Dashes and minus signs.
+            case 0x2010 or 0x2011 or 0x2012 or 0x2013 or 0x2014 or 0x2015 or 0x2212:
+                replacement = "-";
+                return true;
+
+            case 0x2026:
+                replacement = "...";
+                return true;
+
+            default:
+                replacement = string.Empty;
+                return false;
         }
     }
 }

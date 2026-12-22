@@ -197,7 +197,7 @@ public class SetlistImporter(
 
                                 if (!decoded || sanitized.StrippedCharacters > 0)
                                 {
-                                    _logger.LogWarning("Import cleaned track '{TrackName}' ({TrackPath}): removed {StrippedCharacters} unsupported character(s)", track.Name, trackPath, sanitized.StrippedCharacters);
+                                    _logger.LogWarning("Import cleaned track '{TrackName}' ({TrackPath}): removed {StrippedCharacters} unsupported character(s), normalised {NormalizedCharacters}", track.Name, trackPath, sanitized.StrippedCharacters, sanitized.NormalizedCharacters);
                                     await File.WriteAllTextAsync(trackPath, sanitized.Text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
                                     trackFileInfo.Refresh();
                                 }

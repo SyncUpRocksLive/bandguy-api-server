@@ -23,7 +23,8 @@ public class LyricSanitizerTests
         var result = LyricSanitizer.Sanitize("[00:07.75]Hello\tworld\u00a0again");
 
         Assert.Equal("[00:07.75]Hello world again", result.Text);
-        Assert.Equal(2, result.StrippedCharacters);
+        Assert.Equal(0, result.StrippedCharacters);
+        Assert.Equal(2, result.NormalizedCharacters);
         Assert.True(result.Changed);
     }
 
@@ -119,7 +120,7 @@ public class LyricSanitizerTests
     [Theory]
     [InlineData("", 0)]
     [InlineData("   ", 0)]
-    [InlineData(" \t \n\r\n", 1)] // the single tab is normalised, everything else is blank
+    [InlineData(" \t \n\r\n", 0)] // the tab is normalised, not stripped
     public void HandlesEmptyInput(string input, int expectedStripped)
     {
         var result = LyricSanitizer.Sanitize(input);
@@ -229,11 +230,11 @@ public class LyricSanitizerTests
     }
 
     [Fact]
-    public void ByteOrderMarkIsJustAnUnsupportedCharacter()
+    public void ByteOrderMarkIsDroppedAsAnInvisibleCharacter()
     {
-        // No BOM handling by design: files are assumed to be UTF-8, so the BOM decodes to
-        // U+FEFF and is stripped like any other character that is not allowed in a lyric.
-        // The upload endpoint then rejects the file on StrippedCharacters.
+        // No BOM handling by design: files are assumed to be UTF-8, so U+FEFF is just an
+        // invisible character. It is removed like any other zero-width character instead of
+        // being reported as unsupported - the same rule as the frontend.
         var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("[00:00.00]Hello")).ToArray();
 
         Assert.True(LyricSanitizer.TryDecodeUtf8(bytes, out var text, out _));
@@ -241,7 +242,8 @@ public class LyricSanitizerTests
 
         var sanitized = LyricSanitizer.Sanitize(text);
         Assert.Equal("[00:00.00]Hello", sanitized.Text);
-        Assert.Equal(1, sanitized.StrippedCharacters);
+        Assert.Equal(0, sanitized.StrippedCharacters);
+        Assert.Equal(1, sanitized.NormalizedCharacters);
     }
 
     [Fact]
@@ -355,4 +357,86 @@ public class LyricSanitizerTests
         Assert.Equal(string.Empty, error);
     }
 
+    [Fact]
+    public void AcceptsTextPastedFromAWebPage()
+    {
+        // Regression: "She's a good girl" from a lyrics site used to be rejected because the
+        // apostrophe is U+2019, and a non-breaking space was counted as a stripped character.
+        var pasted = "[00:12.20]She\u2019s a good girl";
+        var result = LyricSanitizer.Sanitize(pasted);
+
+        Assert.Equal("[00:12.20]She's a good girl", result.Text);
+        Assert.Equal(0, result.StrippedCharacters);
+        Assert.Equal(1, result.NormalizedCharacters);
+        Assert.True(result.Changed);
+
+        var spaced = LyricSanitizer.Sanitize("[00:12.20]She's\u00a0a\u00a0good\u00a0girl");
+
+        Assert.Equal("[00:12.20]She's a good girl", spaced.Text);
+        Assert.Equal(0, spaced.StrippedCharacters);
+        Assert.Equal(3, spaced.NormalizedCharacters);
+    }
+
+    [Fact]
+    public void MapsTypographicQuotesDashesAndEllipsesToAscii()
+    {
+        var result = LyricSanitizer.Sanitize("[00:12.20]He said \u201Chi\u201D \u2013 oh\u2026 (it\u2019s \u2018fine\u2019)");
+
+        Assert.Equal("[00:12.20]He said \"hi\" - oh... (it's 'fine')", result.Text);
+        Assert.Equal(0, result.StrippedCharacters);
+        Assert.Equal(7, result.NormalizedCharacters);
+    }
+
+    [Fact]
+    public void DropsInvisibleFormattingCharactersWithoutRejectingTheLyric()
+    {
+        var result = LyricSanitizer.Sanitize("[00:12.20]She\u00ads\u200b \u200d\u2060 \ufeffgood girl");
+
+        Assert.Equal("[00:12.20]Shes  good girl", result.Text);
+        Assert.Equal(0, result.StrippedCharacters);
+        Assert.Equal(5, result.NormalizedCharacters);
+    }
+
+    [Fact]
+    public void UnicodeLineSeparatorsBecomeLineBreaks()
+    {
+        var result = LyricSanitizer.Sanitize("[00:01.00]One\u2028[00:05.00]Two\u2029[00:09.00]Three");
+
+        Assert.Equal("[00:01.00]One\n[00:05.00]Two\n[00:09.00]Three", result.Text);
+        Assert.Equal(0, result.StrippedCharacters);
+        Assert.Equal(2, result.NormalizedCharacters);
+    }
+
+    [Fact]
+    public void KeepsMetadataLinesVerbatimIncludingAUrlValue()
+    {
+        // Real library file: [re:www.megalobiz.com/lrc/maker] is legitimate LRC metadata, and the
+        // slashes in it used to get the whole file rejected on upload.
+        const string input = "[ar:Chris Stapleton]\n[re:www.megalobiz.com/lrc/maker]\n[ve:v1.2.3]\n[length:04:53.40]\n[00:19.98]Used to spend my nights out in a barroom";
+
+        var result = LyricSanitizer.Sanitize(input);
+
+        Assert.Equal(input, result.Text);
+        Assert.Equal(0, result.StrippedCharacters);
+        Assert.True(LyricSanitizer.TryValidate(result.Text, out var error));
+        Assert.Equal(string.Empty, error);
+    }
+
+    [Fact]
+    public void MetadataValueCannotSmuggleMarkup()
+    {
+        var result = LyricSanitizer.Sanitize("[ti:<script>alert(1)</script>]\n[00:19.98]Hello");
+
+        Assert.DoesNotContain('<', result.Text);
+        Assert.DoesNotContain('>', result.Text);
+        Assert.Contains("alert(1)", result.Text);
+    }
+
+    [Fact]
+    public void SlashInLyricTextIsStillRejected()
+    {
+        var result = LyricSanitizer.Sanitize("[00:19.98]and/or");
+
+        Assert.Equal(1, result.StrippedCharacters);
+    }
 }
