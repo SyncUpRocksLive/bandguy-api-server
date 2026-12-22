@@ -258,9 +258,10 @@ public class LyricSanitizerTests
     [Fact]
     public void KeepsAngleBracketChordTokens()
     {
-        // A real library line: the chord is attached with <time,chord>, which used to
-        // look like two unsupported characters and got the file rejected.
-        const string input = "[01:25.66](Hey) and <01:28.60,Am>(ho) and {01:29.90,G}Bowery";
+        // Library-shaped line: the chord is attached with <time,chord>, which used to look
+        // like two unsupported characters and got the file rejected. Text is synthetic on
+        // purpose - no real song lyrics in tests, ever.
+        const string input = "[01:25.66](Nah) and <01:28.60,Am>(ho) and {01:29.90,G}test line";
 
         var result = LyricSanitizer.Sanitize(input);
 
@@ -360,19 +361,20 @@ public class LyricSanitizerTests
     [Fact]
     public void AcceptsTextPastedFromAWebPage()
     {
-        // Regression: "She's a good girl" from a lyrics site used to be rejected because the
-        // apostrophe is U+2019, and a non-breaking space was counted as a stripped character.
-        var pasted = "[00:12.20]She\u2019s a good girl";
+        // Regression: a line pasted from a lyrics site used to be rejected because the apostrophe
+        // is U+2019, and a non-breaking space was counted as a stripped character. Text is
+        // synthetic, not a real lyric.
+        var pasted = "[00:12.20]It\u2019s a test line";
         var result = LyricSanitizer.Sanitize(pasted);
 
-        Assert.Equal("[00:12.20]She's a good girl", result.Text);
+        Assert.Equal("[00:12.20]It's a test line", result.Text);
         Assert.Equal(0, result.StrippedCharacters);
         Assert.Equal(1, result.NormalizedCharacters);
         Assert.True(result.Changed);
 
-        var spaced = LyricSanitizer.Sanitize("[00:12.20]She's\u00a0a\u00a0good\u00a0girl");
+        var spaced = LyricSanitizer.Sanitize("[00:12.20]It's\u00a0a\u00a0test\u00a0line");
 
-        Assert.Equal("[00:12.20]She's a good girl", spaced.Text);
+        Assert.Equal("[00:12.20]It's a test line", spaced.Text);
         Assert.Equal(0, spaced.StrippedCharacters);
         Assert.Equal(3, spaced.NormalizedCharacters);
     }
@@ -390,9 +392,9 @@ public class LyricSanitizerTests
     [Fact]
     public void DropsInvisibleFormattingCharactersWithoutRejectingTheLyric()
     {
-        var result = LyricSanitizer.Sanitize("[00:12.20]She\u00ads\u200b \u200d\u2060 \ufeffgood girl");
+        var result = LyricSanitizer.Sanitize("[00:12.20]te\u00adst\u200b \u200d\u2060 \ufeffline");
 
-        Assert.Equal("[00:12.20]Shes  good girl", result.Text);
+        Assert.Equal("[00:12.20]test  line", result.Text);
         Assert.Equal(0, result.StrippedCharacters);
         Assert.Equal(5, result.NormalizedCharacters);
     }
@@ -410,9 +412,9 @@ public class LyricSanitizerTests
     [Fact]
     public void KeepsMetadataLinesVerbatimIncludingAUrlValue()
     {
-        // Real library file: [re:www.megalobiz.com/lrc/maker] is legitimate LRC metadata, and the
-        // slashes in it used to get the whole file rejected on upload.
-        const string input = "[ar:Chris Stapleton]\n[re:www.megalobiz.com/lrc/maker]\n[ve:v1.2.3]\n[length:04:53.40]\n[00:19.98]Used to spend my nights out in a barroom";
+        // Library-shaped file: [re:www.megalobiz.com/lrc/maker] is legitimate LRC metadata, and
+        // the slashes in it used to get the whole file rejected on upload. Text is synthetic.
+        const string input = "[ar:Some Artist]\n[re:www.megalobiz.com/lrc/maker]\n[ve:v1.2.3]\n[length:04:53.40]\n[00:19.98]A made up line for the test";
 
         var result = LyricSanitizer.Sanitize(input);
 
