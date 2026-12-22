@@ -1,6 +1,7 @@
 ﻿using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Data;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Amazon.S3.Model;
@@ -170,6 +171,38 @@ public class SetlistImporter(
                         var trackFileInfo = new FileInfo(trackPath);
                         if (trackFileInfo.Exists && trackFileInfo.Length > 0)
                         {
+                            // Never store lyric content that could carry a script payload or a byte order mark -
+                            // clean it in place (and recompute the checksum from the cleaned file).
+                            // An import is bulk and must not fail on one bad encoding, so unlike the upload
+                            // endpoint it repairs instead of rejecting - but it repairs with exactly the same
+                            // rules, and it still enforces the same limits.
+                            if (IsLyricFormat(track.Format))
+                            {
+                                var rawBytes = await File.ReadAllBytesAsync(trackPath);
+
+                                // Files are assumed to be UTF-8 - no byte order mark handling, no encoding
+                                // detection. Invalid bytes are repaired rather than rejected here (an import is
+                                // bulk): decode leniently and let the sanitizer strip the replacement characters.
+                                var decoded = LyricSanitizer.TryDecodeUtf8(rawBytes, out var rawText, out var decodeError);
+                                if (!decoded)
+                                {
+                                    rawText = Encoding.UTF8.GetString(rawBytes);
+                                    _logger.LogWarning("Import repaired track '{TrackName}' ({TrackPath}): {DecodeError}", track.Name, trackPath, decodeError);
+                                }
+
+                                var sanitized = LyricSanitizer.Sanitize(rawText);
+
+                                if (!LyricSanitizer.TryValidate(sanitized.Text, out var lyricError))
+                                    throw new InvalidOperationException($"Invalid lyric track '{track.Name}' ({trackPath}): {lyricError}");
+
+                                if (!decoded || sanitized.StrippedCharacters > 0)
+                                {
+                                    _logger.LogWarning("Import cleaned track '{TrackName}' ({TrackPath}): removed {StrippedCharacters} unsupported character(s), normalised {NormalizedCharacters}", track.Name, trackPath, sanitized.StrippedCharacters, sanitized.NormalizedCharacters);
+                                    await File.WriteAllTextAsync(trackPath, sanitized.Text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                                    trackFileInfo.Refresh();
+                                }
+                            }
+
                             track.FileInfo = trackFileInfo;
 
                             using var trackStream = track.FileInfo.OpenRead();
@@ -214,6 +247,9 @@ public class SetlistImporter(
             }
         }
     }
+
+    private static bool IsLyricFormat(string? format)
+        => string.Equals(format, "LYRIC", StringComparison.OrdinalIgnoreCase);
 
     private async Task loadSetlist(ImportRequest request, Setlist setlist)
     {

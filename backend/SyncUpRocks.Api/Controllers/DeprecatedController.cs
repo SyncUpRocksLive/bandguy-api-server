@@ -617,7 +617,9 @@ public class DeprecatedController(
         if (file == null || file.Length == 0)
             return BadRequest(new ApiResponseDefault(false, "No file uploaded."));
 
-        if (file.Length > 15000)
+        // Transport cap. LyricSanitizer.MaxBytes is the same number, so the editor can refuse
+        // an oversized lyric before it ever reaches this 413.
+        if (file.Length > LyricSanitizer.MaxBytes)
             return StatusCode(StatusCodes.Status413PayloadTooLarge, new ApiResponseDefault(false, "File exceeds limit."));
 
         if (!SupportedContentTypes.Contains(file.ContentType.ToLowerInvariant()))
@@ -641,15 +643,51 @@ public class DeprecatedController(
         if (song.OwnerId != localUser.Id)
             return BadRequest(new ApiResponseDefault(false, "Invalid Owner"));
 
-        // TODO: Read through stream, ensuring content looks legit - line counts, start of line data, line length, etc
+        // Read through stream, ensuring content looks legit - line counts, line length, and allowed lyric characters.
+        // The frontend sanitises first; this is the server side double check before anything is stored.
+        // For lyrics the stream that is checksummed and stored is the *cleaned* text, so what
+        // was validated is exactly what lands in the bucket (no carriage returns, no
+        // blank lines). Otherwise the stored bytes could differ from the checked ones.
+        using var sanitizedLyricStream = new MemoryStream();
+        Stream storedStream = uploadStream;
+        var storedLength = file.Length;
+        if (IsLyricFormat(track.Format))
+        {
+            using var lyricBuffer = new MemoryStream();
+            await uploadStream.CopyToAsync(lyricBuffer);
+            uploadStream.Position = 0;
+
+            // Strict UTF-8, no encoding detection: invalid bytes are reported, not silently accepted.
+            // A byte order mark is not special-cased - it decodes to U+FEFF, which the sanitizer strips.
+            if (!LyricSanitizer.TryDecodeUtf8(lyricBuffer.ToArray(), out var lyricContent, out var encodingError))
+                return BadRequest(new ApiResponseDefault(false, encodingError));
+
+            var sanitized = LyricSanitizer.Sanitize(lyricContent);
+            if (sanitized.StrippedCharacters > 0)
+            {
+                _logger.LogWarning("Song={SongId} Track={TrackId} lyric upload contained {StrippedCharacters} unsupported character(s)", songId, trackId, sanitized.StrippedCharacters);
+                return BadRequest(new ApiResponseDefault(false, $"Lyrics contain {sanitized.StrippedCharacters} unsupported character(s). Only letters, numbers, spaces and LRC punctuation ([ ] {{ }} , : . ! ? @ # ( ) - + & ' ~ \" *) are allowed."));
+            }
+
+            // Validate the sanitized text: the sanitizer drops blank lines, so the line budget
+            // has to be measured on what is actually stored.
+            if (!LyricSanitizer.TryValidate(sanitized.Text, out var lyricError))
+                return BadRequest(new ApiResponseDefault(false, lyricError));
+
+            var sanitizedBytes = LyricSanitizer.EncodeUtf8(sanitized.Text);
+            sanitizedLyricStream.Write(sanitizedBytes);
+            sanitizedLyricStream.Position = 0;
+            storedStream = sanitizedLyricStream;
+            storedLength = sanitizedBytes.Length;
+        }
 
         var filesetVersion = new FileVersionDefinition
         {
             ContentType = file.ContentType,
-            ChecksumSha256 = await Checksums.GetSha256Hash(uploadStream),
+            ChecksumSha256 = await Checksums.GetSha256Hash(storedStream),
             FileLocation = "--",
             FileProviderId = provider.Id,
-            FileSizeBytes = file.Length,
+            FileSizeBytes = storedLength,
             UploadedAt = DateTimeOffset.UtcNow
         };
 
@@ -696,7 +734,7 @@ public class DeprecatedController(
         string key = $"songs/musician/{folderHash}/year={filesetVersion.UploadedAt.Year}/dt={filesetVersion.UploadedAt:yyyyMMdd}/{filesetVersion.Id}";
         filesetVersion.FileLocation = $"s3://{songBucket}/{key}";
 
-        await _dataTransfer.UploadData(provider, songBucket, uploadStream, key, filesetVersion.ContentType, new() {
+        await _dataTransfer.UploadData(provider, songBucket, storedStream, key, filesetVersion.ContentType, new() {
                     { "owner_id", song.OwnerId.ToString() },
                     { "fileset_version_id", (filesetVersion.Id!.Value).ToString() }
                 });
@@ -707,7 +745,7 @@ public class DeprecatedController(
             track.Id!.Value,
             song.Id!.Value,
             filesetVersion.FilesetId!.Value,
-            file.Length,
+            storedLength,
             track.Name,
             track.Type,
             track.Format,
@@ -715,6 +753,9 @@ public class DeprecatedController(
             filesetVersion.VersionNumber,
             JsonSerializer.Serialize(track.Configuration))));
     }
+
+    private static bool IsLyricFormat(string? format)
+        => string.Equals(format, "LYRIC", StringComparison.OrdinalIgnoreCase);
 
     [HttpPost("user/setslist/import")]
     [Authorize(Policy = AuthPolicies.EditSongs)]
