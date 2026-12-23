@@ -20,7 +20,9 @@ Keycloak is an open-source Identity and Access Management (IAM) solution that ce
 
 ## Postgres
 
-Postgresql is the main datastorage. All song metadata stored here, and files stored in S3. The initial schema is stored under postgres\init. If needing to recreate, run "docker compose down -v" to destroy current database on disk.
+Postgresql is the main datastorage. All song metadata stored here, and files stored in S3. If needing to recreate, run "docker compose down -v" to destroy current database on disk.
+
+Schema changes go in `docker/dbmate/` (dbmate). Apply with `docker compose run --rm bg-dbmate`; `docker compose up` also runs it.
 
 ## Mailhog
 

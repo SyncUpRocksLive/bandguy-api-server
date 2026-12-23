@@ -23,6 +23,29 @@ services:
     networks:
       - syncup-network
 
+  # One-shot dbmate migrations for both databases.
+  bg-dbmate:
+    image: ghcr.io/amacneil/dbmate:2
+    depends_on:
+      bg-db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        dbmate --migrations-dir /migrations/bandguy --no-dump-schema --wait \
+          --url "postgres://myuser:mypassword@bg-db:5432/bandguy?sslmode=disable" up
+        dbmate --migrations-dir /migrations/webapi --no-dump-schema --wait \
+          --url "postgres://myuser:mypassword@bg-db:5432/webapi?sslmode=disable" up
+    volumes:
+      - ./dbmate:/migrations:ro
+    networks:
+      - syncup-network
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
   bg-pgadmin:
     image: dpage/pgadmin4:latest
     environment:
@@ -38,8 +61,6 @@ services:
       resources:
         limits:
           memory: 256M
-    profiles:
-      - all
     networks:
       - syncup-network
 

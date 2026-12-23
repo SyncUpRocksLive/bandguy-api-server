@@ -6,12 +6,6 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto"; -- for UUID generation
 CREATE SCHEMA IF NOT EXISTS app;
 CREATE SCHEMA IF NOT EXISTS musician;
 
-CREATE TABLE app.schema_versions (
-    id                      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    version                 BIGINT NOT NULL,
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
 CREATE TABLE app.musicians (
     id                      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     identity_provider       TEXT NOT NULL,

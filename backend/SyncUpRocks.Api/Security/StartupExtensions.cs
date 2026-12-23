@@ -60,6 +60,11 @@ public static class StartupExtensions
 
             // Where to go if the user tries to hit [Authorize] without a cookie
             options.LoginPath = "/api/auth/login";
+
+            // Depends on Keycloak only for its account UI; the local session is independent.
+            // 365d sliding: every request re-issues the cookie (browsers cap expiry at 400d).
+            options.ExpireTimeSpan = TimeSpan.FromDays(365);
+            options.SlidingExpiration = true;
         });
 
         builder.Services.AddOptions<OpenIdConnectOptions>(OpenIdConnectDefaults.AuthenticationScheme)
@@ -111,6 +116,10 @@ public static class StartupExtensions
                     {
                         var userService = context.HttpContext.RequestServices.GetRequiredService<IUserAccountService>();
                         var user = await userService.GetOrCreateUserAsync(context.Principal!, context.HttpContext.RequestAborted);
+
+                        // Carried into the ticket so the session store can key by musicians.id.
+                        context.Properties?.Items[PostgresTicketStore.MusicianIdPropertyKey] = user.Id.ToString();
+
                         if (user.IsDisabled)
                         {
                             // FUTURE: Log Failure. Create account disabled URL
@@ -118,6 +127,11 @@ public static class StartupExtensions
                             context.Response.Redirect("/account-disabled");
                             context.HandleResponse();
                         }
+                    },
+                    OnTicketReceived = context =>
+                    {
+                        context.Properties?.IsPersistent = true;
+                        return Task.CompletedTask;
                     }
                 };
             });

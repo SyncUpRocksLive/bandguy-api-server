@@ -18,7 +18,12 @@ public class LoginController(
     [HttpGet("login")]
     public IActionResult Login(string? returnUrl)
     {
-        return Challenge(new AuthenticationProperties { RedirectUri = returnUrl ?? "/jam" }, OpenIdConnectDefaults.AuthenticationScheme);
+        // IsPersistent gives the cookie a Max-Age (survives a browser restart).
+        return Challenge(new AuthenticationProperties
+        {
+            RedirectUri = returnUrl ?? "/jam",
+            IsPersistent = true,
+        }, OpenIdConnectDefaults.AuthenticationScheme);
     }
 
     /// <summary>

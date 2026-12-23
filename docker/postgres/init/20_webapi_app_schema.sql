@@ -9,10 +9,3 @@ CREATE TABLE app.data_protection (
     xml_data        TEXT NOT NULL,
     created_at      TIMESTAMPTZ DEFAULT now()
 );
-
-CREATE TABLE app.schema_versions (
-    id                      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    version                 BIGINT NOT NULL,
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-

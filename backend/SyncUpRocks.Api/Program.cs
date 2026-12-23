@@ -51,8 +51,10 @@ builder.Services
 
 builder.Services.AddHybridCache();
 builder.Services.AddMemoryCache();
-// FUTURE: Replace this with ValKey
-builder.Services.AddSingleton<ITicketStore, MemoryCacheTicketStore>();
+
+// Session tickets live in Postgres (durable across restarts) plus a pruner for expired rows.
+builder.Services.AddSingleton<ITicketStore, PostgresTicketStore>();
+builder.Services.AddHostedService<AuthSessionPruner>();
 
 builder.Services.AddSingleton<UserMappingCache>();
 builder.Services.AddSingleton<SongInformationCache>();
