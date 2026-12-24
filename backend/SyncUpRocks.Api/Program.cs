@@ -62,6 +62,14 @@ builder.Services.AddSingleton<UserMappingCache>();
 builder.Services.AddSingleton<SongInformationCache>();
 builder.Services.AddSingleton<SetlistImporter>();
 
+// Jam shared reads: stateless, short-lived tickets plus the library access services.
+builder.Services.AddOptions<JamTicketOptions>()
+    .BindConfiguration(JamTicketOptions.SectionName);
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<JamTicketService>();
+builder.Services.AddScoped<SongReadAccess>();
+builder.Services.AddScoped<SongWriteAccess>();
+
 builder.Services.AddDefaultAWSOptions(builder.Configuration.GetAWSOptions());
 builder.Services.AddAWSService<IAmazonS3>();
 

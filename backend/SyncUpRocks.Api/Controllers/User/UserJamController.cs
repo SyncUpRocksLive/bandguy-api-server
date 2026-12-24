@@ -10,6 +10,7 @@ using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
 using SyncUpRocks.Api.Caches;
 using SyncUpRocks.Api.Security;
+using SyncUpRocks.Api.Services;
 using SyncUpRocks.Data.Access.Musician.Interfaces;
 using SyncUpRocks.Data.Access.Quotas;
 using SyncUpRocks.Data.Access.S3;
@@ -33,7 +34,8 @@ public class UserJamController(
     IS3DataTransfer _dataTransfer,
     IS3ClientProvider _s3ClientProvider,
     SetlistImporter _setListImporter,
-    IOptionsMonitor<TierLimitsOptions> _tierLimits) : ControllerBase
+    IOptionsMonitor<TierLimitsOptions> _tierLimits,
+    JamTicketService _jamTickets) : ControllerBase
 {
     private const string ChannelClosingErrorCode = "CHANNEL_CLOSING";
     public record MessageBody(
@@ -143,7 +145,7 @@ public class UserJamController(
     /// Broadcast a safe channel-state snapshot to every registered connection. Called on a timer so idle SSE
     /// streams stay alive and dead connections fail their next write.
     /// </summary>
-    public static int BroadcastChannelStates()
+    public static int BroadcastChannelStates(Func<JamChannelDetail, JamTicket?> ticketFactory)
     {
         var sent = 0;
         foreach (var (_, channels) in _channels)
@@ -154,7 +156,7 @@ public class UserJamController(
                 {
                     if (channel.IsClosing) continue;
 
-                    BroadcastSystemEvent(channel.Identifier, "state", ChannelStateSnapshot(channel));
+                    BroadcastSystemEvent(channel.Identifier, "state", ChannelStateSnapshot(channel, ticketFactory(channel)));
                     sent++;
                 }
             }
@@ -245,12 +247,15 @@ public class UserJamController(
         }
     }
 
-    private static JsonObject ChannelStateSnapshot(JamChannelDetail channel) => new()
+    private static JsonObject ChannelStateSnapshot(JamChannelDetail channel, JamTicket? ticket) => new()
     {
         ["channelIdentifier"] = channel.Identifier,
         ["hostUser"] = channel.HostUser?.ToString(),
         ["hostConnectionIdentifier"] = channel.ConnectionIdentifier,
-        ["ownershipEpoch"] = channel.OwnershipEpoch
+        ["ownershipEpoch"] = channel.OwnershipEpoch,
+        // Refreshed every broadcast so the host always holds a current, jam-scoped, read-only grant.
+        ["jamTicket"] = ticket?.Token,
+        ["jamTicketExpiresAtUtc"] = ticket?.ExpiresAtUtc.ToUnixTimeMilliseconds()
     };
 
     private static JamChannelDetail? findChannelByIdentifier(string channelIdentifier)
@@ -366,6 +371,12 @@ public class UserJamController(
         public long? ClosingSinceUtc { get; set; }
         public string? MissingHostConnectionIdentifier { get; set; }
         public long? HostMissingSinceUtc { get; set; }
+        /// <summary>
+        /// Short-lived read-only grant for this channel's host library. Only set on participant copies and state
+        /// snapshots, never on the stored channel.
+        /// </summary>
+        public string? JamTicket { get; set; }
+        public long? JamTicketExpiresAtUtc { get; set; }
     };
 
     public record JamChannelDetailCreate(
@@ -409,7 +420,7 @@ public class UserJamController(
                 if (channel.IsClosing)
                     return ChannelClosingResult();
 
-                return new ApiResponseBase<JamChannelDetail>(true, CloneForParticipant(channel, channel.Code));
+                return new ApiResponseBase<JamChannelDetail>(true, CloneForParticipant(channel, channel.Code, IssueTicket(channel)));
             }
         }
 
@@ -453,7 +464,7 @@ public class UserJamController(
                 }
             }
 
-            view = CloneForParticipant(channel, channel.Code);
+            view = CloneForParticipant(channel, channel.Code, IssueTicket(channel));
         }
 
         if (ownershipChanged)
@@ -463,7 +474,8 @@ public class UserJamController(
                 ["hostUser"] = channel.HostUser?.ToString(),
                 ["hostConnectionIdentifier"] = channel.ConnectionIdentifier,
                 ["ownershipEpoch"] = channel.OwnershipEpoch,
-                ["reason"] = "host-rejoined"
+                ["reason"] = "host-rejoined",
+                ["jamTicket"] = IssueTicket(channel)?.Token
             });
         }
 
@@ -479,7 +491,7 @@ public class UserJamController(
     /// never leaks a reference to the stored (mutable) channel. Roles are a client-side concept - the API reports
     /// only ownership facts (hostUser, owner connection, epoch).
     /// </summary>
-    private static JamChannelDetail CloneForParticipant(JamChannelDetail channel, string code)
+    private static JamChannelDetail CloneForParticipant(JamChannelDetail channel, string code, JamTicket? ticket)
     {
         return new JamChannelDetail(channel.FriendlyName, code)
         {
@@ -490,8 +502,20 @@ public class UserJamController(
             HostUser = channel.HostUser,
             HostUserName = channel.HostUserName,
             Timestamp = channel.Timestamp,
-            OwnershipEpoch = channel.OwnershipEpoch
+            OwnershipEpoch = channel.OwnershipEpoch,
+            JamTicket = ticket?.Token,
+            JamTicketExpiresAtUtc = ticket?.ExpiresAtUtc.ToUnixTimeMilliseconds()
         };
+    }
+
+    /// <summary>
+    /// Mint a jam-scoped read-only grant for the channel's current owner connection. Null when no signing key is
+    /// configured - shared reads then fail closed.
+    /// </summary>
+    private JamTicket? IssueTicket(JamChannelDetail channel)
+    {
+        var hostUser = channel.HostUser ?? this.GetApiPrincipal().UserId;
+        return _jamTickets.Issue(hostUser, channel.Identifier, channel.ConnectionIdentifier, channel.OwnershipEpoch);
     }
 
     [HttpGet("channel/join/{channelIdentifier}/{code}/{connectionIdentifier}/events")]
@@ -535,7 +559,7 @@ public class UserJamController(
                 // Flush the SSE response immediately so clients can observe `open` before the first peer message.
                 // The snapshot also tells the caller who the current host is (and whether that is them).
                 yield return new SseItem<string>(
-                    data: ChannelStateSnapshot(channel).ToJsonString(),
+                    data: ChannelStateSnapshot(channel, IssueTicket(channel)).ToJsonString(),
                     eventType: "ready"
                 );
 
@@ -610,7 +634,7 @@ public class UserJamController(
 
             userChannels.Add(detail);
 
-            return new ApiResponseBase<JamChannelDetail>(true, CloneForParticipant(detail, detail.Code));
+            return new ApiResponseBase<JamChannelDetail>(true, CloneForParticipant(detail, detail.Code, IssueTicket(detail)));
         }
     }
 

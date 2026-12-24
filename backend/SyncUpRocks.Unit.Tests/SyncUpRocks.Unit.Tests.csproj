@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\SyncUpRocks.Api\SyncUpRocks.Api.csproj" />
     <ProjectReference Include="..\SyncUpRocks.Data.Importers\SyncUpRocks.Data.Importers.csproj" />
 	<ProjectReference Include="..\SyncUpRocks.Types\SyncUpRocks.Types.csproj" />
   </ItemGroup>

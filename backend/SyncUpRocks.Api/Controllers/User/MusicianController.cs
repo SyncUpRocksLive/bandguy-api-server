@@ -1,117 +1,284 @@
-﻿using System.Collections.Concurrent;
-using System.Net.ServerSentEvents;
-using System.Net.WebSockets;
-using System.Runtime.CompilerServices;
-using System.Text;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Options;
 using SyncUpRocks.Api.Caches;
 using SyncUpRocks.Api.Security;
+using SyncUpRocks.Api.Services;
 using SyncUpRocks.Data.Access.Musician.Interfaces;
-
+using SyncUpRocks.Data.Access.Quotas;
 
 namespace SyncUpRocks.Api.Controllers.User;
 
+/// <summary>
+/// Owner-facing library API used by the Mixing Room. Every route reads and writes the calling account's own
+/// songs/setlists/files; the owner is always taken from the authenticated principal, never from the request.
+/// </summary>
 [Authorize]
 [ApiController]
 [Route("api/musician")]
 public class MusicianController(
     UserMappingCache userMappingCache,
-    IMusicianDataAccess musicianDataAccess) : ControllerBase
+    IMusicianDataAccess musicianDataAccess,
+    SongReadAccess songReadAccess,
+    SongWriteAccess songWriteAccess,
+    IOptionsMonitor<TierLimitsOptions> tierLimits) : ControllerBase
 {
     [HttpGet]
     public ActionResult<ApiResponseBase<string>> Get()
     {
-        return new ApiResponseBase<string>(true, $"APIs for UserProfile private");
+        return new ApiResponseBase<string>(true, "APIs for UserProfile private");
     }
 
     [HttpGet("usage")]
     public async Task<ActionResult<ApiResponseBase<MusicianCurrentUsage>>> GetCurrentUsage(CancellationToken cancellationToken)
     {
-        var principal = this.GetApiPrincipal();
-        var user = await userMappingCache.FindUserFromExternalGuid(principal.UserId, cancellationToken);
+        var user = await CurrentUser(cancellationToken);
         if (user is null)
             return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
 
         var usage = await musicianDataAccess.GetCurrentUsage(user.Id, cancellationToken: cancellationToken);
         return Ok(new ApiResponseBase<MusicianCurrentUsage>(true, usage));
     }
+
+    #region reads
+
+    [HttpGet("songs/overview")]
+    public async Task<ActionResult<ApiResponseBase<SongOverviewItem[]>>> GetSongsOverview(CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var songs = await songReadAccess.GetSongsOverview(user.Id);
+        return Ok(new ApiResponseBase<SongOverviewItem[]>(true, songs));
+    }
+
+    [HttpGet("sets/overview")]
+    public async Task<ActionResult<ApiResponseBase<SetOverviewItem[]>>> GetSetsOverview(CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var setlists = await songReadAccess.GetSetlistsOverview(user.Id);
+        return Ok(new ApiResponseBase<SetOverviewItem[]>(true, setlists));
+    }
+
+    [HttpGet("sets/complete/{setlistId}")]
+    public async Task<ActionResult<ApiResponseBase<SetCompleteItem>>> GetCompleteSet(
+        long setlistId,
+        CancellationToken cancellationToken,
+        bool useCache = true)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var setlist = await songReadAccess.GetSetlistComplete(setlistId, useCache);
+        if (setlist is null || setlist.MusicianId != user.Id)
+            return NotFound(new ApiResponseDefault(false, $"No setlist found with id='{setlistId}'"));
+
+        return Ok(new ApiResponseBase<SetCompleteItem>(true, setlist));
+    }
+
+    [HttpGet("songs/complete/{songId}")]
+    public async Task<ActionResult<ApiResponseBase<SongItem>>> GetCompleteSong(long songId, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var song = await songReadAccess.GetSongComplete(songId);
+        if (song is null || song.MusicianId != user.Id)
+            return NotFound(new ApiResponseDefault(false, $"No song found with id='{songId}'"));
+
+        return Ok(new ApiResponseBase<SongItem>(true, song));
+    }
+
+    [HttpGet("file/{filesetId}/{fileVersionId}/data")]
+    public async Task<IActionResult> GetFileVersionDataById(long filesetId, long fileVersionId, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var fileset = await songReadAccess.GetFileset(filesetId);
+        if (fileset is null || fileset.OwnerId != user.Id || fileset.IsDeleted)
+            return NotFound(new ApiResponseDefault(false, $"No fileset found with id='{filesetId}'"));
+
+        var content = await songReadAccess.OpenFileVersion(filesetId, fileVersionId, null);
+        if (content is null)
+            return NotFound(new ApiResponseDefault(false, $"No file version found with version id='{fileVersionId}'"));
+
+        return File(content.Stream, content.ContentType);
+    }
+
+    [HttpGet("file/{filesetId}/data")]
+    public async Task<IActionResult> GetFileVersionDataByVersion(long filesetId, int? fileVersion, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var fileset = await songReadAccess.GetFileset(filesetId);
+        if (fileset is null || fileset.OwnerId != user.Id || fileset.IsDeleted)
+            return NotFound(new ApiResponseDefault(false, $"No fileset found with id='{filesetId}'"));
+
+        var content = await songReadAccess.OpenFileVersion(filesetId, null, fileVersion);
+        if (content is null)
+            return NotFound(new ApiResponseDefault(false, $"No file version found with version='{fileVersion}'"));
+
+        return File(content.Stream, content.ContentType);
+    }
+
+    #endregion
+
+    #region setlists
+
+    [HttpPost("sets/save")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    public async Task<IActionResult> SaveSetlist(long? setlistId, string setlistName, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var result = await songWriteAccess.SaveSetlist(user.Id, Limits(), setlistId, setlistName);
+        return this.ToApiResponse(result);
+    }
+
+    [HttpDelete("sets/delete/{setlistId}")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    public async Task<IActionResult> DeleteSetlist(long setlistId, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var result = await songWriteAccess.DeleteSetlist(user.Id, setlistId);
+        return this.ToApiResponse(result);
+    }
+
+    [HttpPost("sets/overview/save")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    public async Task<IActionResult> SaveSetlistSongs(long setlistId, [FromBody] SongOverviewItem[] songs, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var result = await songWriteAccess.SaveSetlistSongs(user.Id, setlistId, songs ?? []);
+        return this.ToApiResponse(result);
+    }
+
+    #endregion
+
+    #region songs
+
+    [HttpPost("songs/save")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    public async Task<IActionResult> SaveSong([FromBody] SongSaveRequest song, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var result = await songWriteAccess.SaveSong(user.Id, Limits(), song);
+        return this.ToApiResponse(result);
+    }
+
+    [HttpDelete("songs/delete/{songId}")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    public async Task<IActionResult> DeleteSong(long songId, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var result = await songWriteAccess.PutSongToTrash(user.Id, songId);
+        return this.ToApiResponse(result);
+    }
+
+    #endregion
+
+    #region tracks
+
+    [HttpPost("songs/tracks/create")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    public async Task<IActionResult> CreateTrack([FromBody] TrackCreateRequest track, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var result = await songWriteAccess.CreateTrack(user.Id, track);
+        return this.ToApiResponse(result);
+    }
+
+    [HttpPut("songs/{songId}/tracks/{trackId}")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    public async Task<IActionResult> SaveTrack(long songId, long trackId, [FromBody] TrackUpdateRequest track, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var result = await songWriteAccess.SaveTrack(user.Id, songId, trackId, track);
+        return this.ToApiResponse(result);
+    }
+
+    [HttpDelete("songs/{songId}/tracks/{trackId}/delete")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    public async Task<IActionResult> DeleteTrack(long songId, long trackId, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var result = await songWriteAccess.DeleteTrack(user.Id, songId, trackId);
+        return this.ToApiResponse(result);
+    }
+
+    [HttpPost("songs/{songId}/tracks/{trackId}/fileset/new")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    [EnableRateLimiting("upload_limit")]
+    [RequestSizeLimit(15000)]
+    public async Task<IActionResult> UploadTrackFile([FromForm] IFormFile file, long songId, long trackId, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return Unauthorized(new ApiResponseDefault(false, "Invalid User"));
+
+        var result = await songWriteAccess.UploadTrackFile(user.Id, songId, trackId, file);
+        return this.ToApiResponse(result);
+    }
+
+    #endregion
+
+    [HttpPost("sets/import")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    [EnableRateLimiting("upload_limit")]
+    [RequestSizeLimit(100 * 1024)]
+    public async Task<IActionResult> ImportSetlist([FromForm] IFormFile file, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return Unauthorized(new ApiResponseDefault(false, "Invalid User"));
+
+        var result = await songWriteAccess.ImportSetlist(user.Id, Limits(), file);
+        if (result.Outcome != AccessOutcome.Ok)
+            return this.ToApiResponse(result);
+
+        return Ok(new { message = result.Value });
+    }
+
+    private async Task<Data.Access.Account.UserAccount?> CurrentUser(CancellationToken cancellationToken)
+    {
+        var principal = this.GetApiPrincipal();
+        return await userMappingCache.FindUserFromExternalGuid(principal.UserId, cancellationToken);
+    }
+
+    private TierQuotaOptions Limits() =>
+        tierLimits.CurrentValue.ForTier(User.FindFirst(TierLimitsOptions.TierClaimType)?.Value);
 }
-
-// Need to up ulimit for tcp/sockets. ~10000?
-// Only the main bandleader should keep ws open. As, all other peers are connecting to the leader
-
-//[ApiController]
-//[Route("ws")]
-//public class PeeringController : ControllerBase
-//{
-//    private readonly ILogger<PeeringController> _logger;
-
-//    public PeeringController(ILogger<PeeringController> logger)
-//    {
-//        _logger = logger;
-//    }
-
-//    [HttpGet("session/{id:long}")]
-//    public async Task Get(long id, CancellationToken ct)
-//    {
-//        if (HttpContext.WebSockets.IsWebSocketRequest)
-//        {
-//            using var webSocket = await HttpContext.WebSockets.AcceptWebSocketAsync();
-//            _logger.LogInformation("WebSocket connection established for Musician {Id}", id);
-
-//            await HandlePeeringSession(id, webSocket, ct);
-//        }
-//        else
-//        {
-//            HttpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
-//        }
-//    }
-
-//    private async Task HandlePeeringSession(long id, WebSocket webSocket, CancellationToken ct)
-//    {
-//        var buffer = new byte[1024 * 4];
-
-//        // Loop as long as the connection is open
-//        while (webSocket.State == WebSocketState.Open && !ct.IsCancellationRequested)
-//        {
-//            var result = await webSocket.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
-
-//            if (result.MessageType == WebSocketMessageType.Close)
-//            {
-//                await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", ct);
-//            }
-//            else
-//            {
-//                // Echo logic or Peering Logic here
-//                var message = Encoding.UTF8.GetString(buffer, 0, result.Count);
-//                _logger.LogDebug("Received from {Id}: {Message}", id, message);
-
-//                // For a 'Leader', you might broadcast this to other stored sockets
-//                var response = Encoding.UTF8.GetBytes($"Ack: {DateTime.UtcNow}");
-//                await webSocket.SendAsync(new ArraySegment<byte>(response), WebSocketMessageType.Text, true, ct);
-//            }
-//        }
-//    }
-//}
-
-//// Simple Singleton to manage the thousands of band members
-//public class PeeringManager
-//{
-//    // Key: Musician BIGINT ID, Value: The Active Socket
-//    private readonly ConcurrentDictionary<long, WebSocket> _sessions = new();
-
-//    public void AddSession(long id, WebSocket socket) => _sessions[id] = socket;
-
-//    public async Task BroadcastToPeers(long leaderId, string message)
-//    {
-//        // Real-world logic would involve "Rooms" or "Bands"
-//        if (_sessions.TryGetValue(leaderId, out var socket) && socket.State == WebSocketState.Open)
-//        {
-//            var bytes = Encoding.UTF8.GetBytes(message);
-//            await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None);
-//        }
-//    }
-//}

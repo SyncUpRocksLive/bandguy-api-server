@@ -9,6 +9,7 @@ namespace SyncUpRocks.Api.Services;
 /// </summary>
 public sealed class JamChannelMaintenance(
     IConfiguration configuration,
+    JamTicketService jamTickets,
     ILogger<JamChannelMaintenance> logger) : BackgroundService
 {
     private const int DefaultIntervalSeconds = 30;
@@ -28,7 +29,9 @@ public sealed class JamChannelMaintenance(
         {
             try
             {
-                var sent = UserJamController.BroadcastChannelStates();
+                var sent = UserJamController.BroadcastChannelStates(channel => channel.HostUser is Guid hostUser
+                    ? jamTickets.Issue(hostUser, channel.Identifier, channel.ConnectionIdentifier, channel.OwnershipEpoch)
+                    : null);
                 var terminated = UserJamController.ReapLostHosts(DateTimeOffset.UtcNow, grace, tombstone);
 
                 if (sent > 0)

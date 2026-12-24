@@ -1,0 +1,480 @@
+using System.Data;
+using System.Text.Json;
+using SyncUpRocks.Data.Access.Musician.Interfaces;
+using SyncUpRocks.Data.Access.Quotas;
+using SyncUpRocks.Data.Access.S3;
+using SyncUpRocks.Data.Importers.SetList.v1;
+using SyncUpRocks.Types;
+
+namespace SyncUpRocks.Api.Services;
+
+/// <summary>
+/// Write side of a musician's library. Every call takes the calling account's local id and verifies ownership
+/// before touching rows: the SQL layer updates/renames by id only, so the check has to live here.
+/// </summary>
+public class SongWriteAccess(
+    ILogger<SongWriteAccess> logger,
+    IMusicianDataAccess musicianDataAccess,
+    IS3DataTransfer dataTransfer,
+    IS3ClientProvider s3ClientProvider,
+    SetlistImporter setlistImporter)
+{
+    private static readonly string[] SupportedContentTypes =
+        ["application/text", "application/lrc", "text/plain", "application/octet-stream"];
+
+    #region setlists
+
+    public async Task<AccessResult<SetOverviewItem>> SaveSetlist(
+        long ownerId,
+        TierQuotaOptions limits,
+        long? setlistId,
+        string setlistName)
+    {
+        if (string.IsNullOrWhiteSpace(setlistName))
+            return AccessResult<SetOverviewItem>.BadRequest("Invalid Setlist Name");
+
+        var saveDto = new SetlistDefinition
+        {
+            Id = setlistId,
+            OwnerId = ownerId,
+            Name = setlistName,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+
+        if (setlistId is null)
+        {
+            var (connection, transaction) = await musicianDataAccess.CreateTransactionConnection(IsolationLevel.ReadCommitted);
+            try
+            {
+                await musicianDataAccess.AcquireAccountQuotaLock(ownerId, connection, transaction);
+                var usage = await musicianDataAccess.GetCurrentUsage(ownerId, connection, transaction);
+                if (!limits.CanCreateSetlist(usage.Sets))
+                {
+                    transaction.Rollback();
+                    return AccessResult<SetOverviewItem>.Conflict(
+                        $"Your tier allows up to {limits.Setlists} setlists. Delete a setlist before creating another.",
+                        QuotaExceededException.ErrorCode);
+                }
+
+                await musicianDataAccess.Setlist.SaveSetlist(saveDto, connection, transaction);
+                transaction.Commit();
+            }
+            finally
+            {
+                transaction.Dispose();
+                connection.Dispose();
+            }
+        }
+        else
+        {
+            if (!await OwnsSetlist(ownerId, setlistId.Value))
+                return AccessResult<SetOverviewItem>.NotFound($"No setlist found with id='{setlistId}'");
+
+            await musicianDataAccess.Setlist.SaveSetlist(saveDto);
+        }
+
+        return AccessResult<SetOverviewItem>.Ok(new SetOverviewItem(
+            saveDto.OwnerId,
+            saveDto.Id!.Value,
+            saveDto.Name,
+            saveDto.CreatedAt.ToUnixTimeMilliseconds(),
+            []));
+    }
+
+    public async Task<AccessResult<bool>> DeleteSetlist(long ownerId, long setlistId)
+    {
+        await musicianDataAccess.Setlist.DeleteSetlist(setlistId, ownerId);
+        return AccessResult<bool>.Ok(true);
+    }
+
+    public async Task<AccessResult<bool>> SaveSetlistSongs(long ownerId, long setlistId, SongOverviewItem[] songs)
+    {
+        if (songs.Length == 0)
+            return AccessResult<bool>.BadRequest("Cannot Remove all objects from Setlist");
+
+        if (songs.Length > 100)
+            return AccessResult<bool>.BadRequest("Too Many Songs");
+
+        if (!songs.All(s => s.Id > 0))
+            return AccessResult<bool>.BadRequest("Songs add to set must exist already");
+
+        var existingSet = await musicianDataAccess.Setlist.GetSetlistSongsBySetlistId(setlistId);
+        if (existingSet.Count == 0)
+            return AccessResult<bool>.NotFound("Setlist not found");
+
+        if (!existingSet.All(s => s.OwnerId == ownerId))
+            return AccessResult<bool>.Forbidden("Cannot Edit Other User Setlists");
+
+        // FUTURE: Postgres supports ARRAYS! Should use ANY(@Ids) in sql query.
+        var userSongIds = (await musicianDataAccess.Song.GetSongs(ownerId, false)).Select(us => us.Id).ToHashSet();
+        if (!songs.All(s => userSongIds.Contains(s.Id)))
+            return AccessResult<bool>.BadRequest("Invalid Song List");
+
+        await musicianDataAccess.Setlist.ReplaceSetlistSongs(
+            setlistId,
+            ownerId,
+            [.. songs.Select(s => new SetlistSongDefinition { SongId = s.Id, SetOrder = s.SetOrder })]);
+
+        return AccessResult<bool>.Ok(true);
+    }
+
+    #endregion
+
+    #region songs
+
+    public async Task<AccessResult<SongSaveRequest>> SaveSong(long ownerId, TierQuotaOptions limits, SongSaveRequest song)
+    {
+        if (song.Id is long existingSongId)
+        {
+            var existingSong = await musicianDataAccess.Song.GetSong(existingSongId);
+            if (existingSong == null || existingSong.OwnerId != ownerId)
+                return AccessResult<SongSaveRequest>.NotFound($"No song found with id='{existingSongId}'");
+        }
+
+        var newDto = new SongDefinition
+        {
+            Id = song.Id,
+            Name = song.Name,
+            DurationMilliseconds = song.DurationMilliseconds,
+            CreatedAt = DateTimeOffset.UtcNow,
+            OwnerId = ownerId,
+            Configuration = ParseConfiguration(song.Configuration)
+        };
+
+        if (song.Id is null)
+        {
+            var (connection, transaction) = await musicianDataAccess.CreateTransactionConnection(IsolationLevel.ReadCommitted);
+            try
+            {
+                await musicianDataAccess.AcquireAccountQuotaLock(ownerId, connection, transaction);
+                var usage = await musicianDataAccess.GetCurrentUsage(ownerId, connection, transaction);
+                if (!limits.CanCreateSongs(usage.Songs, 1))
+                {
+                    transaction.Rollback();
+                    return AccessResult<SongSaveRequest>.Conflict(
+                        $"Your tier allows up to {limits.Songs} songs in your library. Delete a song before creating another.",
+                        QuotaExceededException.ErrorCode);
+                }
+
+                await musicianDataAccess.Song.SaveSong(newDto, connection, transaction);
+                transaction.Commit();
+            }
+            finally
+            {
+                transaction.Dispose();
+                connection.Dispose();
+            }
+        }
+        else
+        {
+            await musicianDataAccess.Song.SaveSong(newDto);
+        }
+
+        return AccessResult<SongSaveRequest>.Ok(song with
+        {
+            Id = newDto.Id,
+            Name = newDto.Name,
+            DurationMilliseconds = newDto.DurationMilliseconds,
+            CreatedAtMsUtc = newDto.CreatedAt.ToUnixTimeMilliseconds()
+        });
+    }
+
+    public async Task<AccessResult<bool>> PutSongToTrash(long ownerId, long songId)
+    {
+        await musicianDataAccess.Song.PutSongToTrash(songId, ownerId);
+        return AccessResult<bool>.Ok(true);
+    }
+
+    #endregion
+
+    #region tracks
+
+    public async Task<AccessResult<TrackCreateResponse>> CreateTrack(long ownerId, TrackCreateRequest track)
+    {
+        var song = await musicianDataAccess.Song.GetSong(track.SongId);
+        if (song == null || song.InTrash)
+            return AccessResult<TrackCreateResponse>.BadRequest("Invalid Song!");
+
+        if (song.OwnerId != ownerId)
+            return AccessResult<TrackCreateResponse>.Forbidden("Invalid User!");
+
+        var newDto = new TrackDefinition
+        {
+            SongId = track.SongId,
+            Name = track.Name,
+            Type = track.Type,
+            Format = track.Format,
+            CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(track.CreatedAtMsUtc),
+            Configuration = ParseConfiguration(track.Configuration)
+        };
+
+        await musicianDataAccess.Song.SaveSongTrack(newDto);
+
+        return AccessResult<TrackCreateResponse>.Ok(new TrackCreateResponse(newDto.Id!.Value, newDto.Name));
+    }
+
+    public async Task<AccessResult<TrackItem>> SaveTrack(long ownerId, long songId, long trackId, TrackUpdateRequest track)
+    {
+        var (song, existingTrack) = await musicianDataAccess.Song.GetSongAndTrack(songId, trackId);
+        if (song == null || song.InTrash)
+            return AccessResult<TrackItem>.NotFound($"No song found with id='{songId}'");
+
+        if (song.OwnerId != ownerId)
+            return AccessResult<TrackItem>.Forbidden("Cannot edit another user's song.");
+
+        if (existingTrack == null)
+            return AccessResult<TrackItem>.NotFound($"No track found with id='{trackId}'");
+
+        existingTrack.Name = track.Name;
+        existingTrack.Type = track.Type;
+        existingTrack.Format = track.Format;
+        existingTrack.Configuration = ParseConfiguration(track.Configuration);
+
+        await musicianDataAccess.Song.SaveSongTrack(existingTrack);
+
+        var fileSizeBytes = 0L;
+        if (existingTrack.FileSetId.HasValue)
+        {
+            var completeSong = await musicianDataAccess.GetSongComplete(songId);
+            fileSizeBytes = completeSong?.LatestFileVersions
+                .Where(version => version.FilesetId == existingTrack.FileSetId)
+                .Sum(version => version.FileSizeBytes) ?? 0;
+        }
+
+        return AccessResult<TrackItem>.Ok(new TrackItem(
+            existingTrack.Id!.Value,
+            existingTrack.SongId,
+            existingTrack.FileSetId ?? 0,
+            fileSizeBytes,
+            existingTrack.Name,
+            existingTrack.Type,
+            existingTrack.Format,
+            existingTrack.CreatedAt.ToUnixTimeMilliseconds(),
+            existingTrack.VersionNumber,
+            existingTrack.Configuration is not null ? JsonSerializer.Serialize(existingTrack.Configuration) : null));
+    }
+
+    public async Task<AccessResult<bool>> DeleteTrack(long ownerId, long songId, long trackId)
+    {
+        await musicianDataAccess.Song.DeleteTrack(songId, trackId, ownerId);
+        return AccessResult<bool>.Ok(true);
+    }
+
+    /// <summary>
+    /// Store a new file version for a track: validate, sanitize lyrics, write the versionset rows, upload to the
+    /// song bucket, then point the track at the new version.
+    /// </summary>
+    public async Task<AccessResult<TrackItem>> UploadTrackFile(long ownerId, long songId, long trackId, IFormFile? file)
+    {
+        var provider = await s3ClientProvider.GetFileProviderClient("data-store");
+        if (provider == null || !provider.Buckets.TryGetValue("song", out var songBucket))
+        {
+            logger.LogWarning("No Song Bucket!");
+            throw new InvalidOperationException("No bucket configuration available");
+        }
+
+        if (songId <= 0 || trackId <= 0)
+            return AccessResult<TrackItem>.BadRequest("Invalid IDs");
+
+        if (file == null || file.Length == 0)
+            return AccessResult<TrackItem>.BadRequest("No file uploaded.");
+
+        // Transport cap. LyricSanitizer.MaxBytes is the same number, so the editor can refuse an oversized
+        // lyric before it ever reaches this 413.
+        if (file.Length > LyricSanitizer.MaxBytes)
+            return AccessResult<TrackItem>.BadRequest("File exceeds limit.");
+
+        if (!SupportedContentTypes.Contains(file.ContentType.ToLowerInvariant()))
+            return AccessResult<TrackItem>.BadRequest("Unsupported Content Type");
+
+        using var uploadStream = file.OpenReadStream();
+        if (!uploadStream.CanSeek)
+        {
+            logger.LogError("In this case, we need to save file to disk so we can seek, examine, checksum, etc it");
+            return AccessResult<TrackItem>.BadRequest("Unsuported Upload - no seek");
+        }
+
+        var (song, track) = await musicianDataAccess.Song.GetSongAndTrack(songId, trackId);
+        if (song == null || song.InTrash)
+            return AccessResult<TrackItem>.BadRequest("Song does not exist");
+
+        if (track == null)
+            return AccessResult<TrackItem>.BadRequest("Track does not exist");
+
+        if (song.OwnerId != ownerId)
+            return AccessResult<TrackItem>.Forbidden("Invalid Owner");
+
+        using var sanitizedLyricStream = new MemoryStream();
+        Stream storedStream = uploadStream;
+        var storedLength = file.Length;
+        if (IsLyricFormat(track.Format))
+        {
+            using var lyricBuffer = new MemoryStream();
+            await uploadStream.CopyToAsync(lyricBuffer);
+            uploadStream.Position = 0;
+
+            // Strict UTF-8, no encoding detection: invalid bytes are reported, not silently accepted.
+            if (!LyricSanitizer.TryDecodeUtf8(lyricBuffer.ToArray(), out var lyricContent, out var encodingError))
+                return AccessResult<TrackItem>.BadRequest(encodingError);
+
+            var sanitized = LyricSanitizer.Sanitize(lyricContent);
+            if (sanitized.StrippedCharacters > 0)
+            {
+                logger.LogWarning(
+                    "Song={SongId} Track={TrackId} lyric upload contained {StrippedCharacters} unsupported character(s)",
+                    songId,
+                    trackId,
+                    sanitized.StrippedCharacters);
+                return AccessResult<TrackItem>.BadRequest(
+                    $"Lyrics contain {sanitized.StrippedCharacters} unsupported character(s). Only letters, numbers, spaces and LRC punctuation ([ ] {{ }} , : . ! ? @ # ( ) - + & ' ~ \" *) are allowed.");
+            }
+
+            if (!LyricSanitizer.TryValidate(sanitized.Text, out var lyricError))
+                return AccessResult<TrackItem>.BadRequest(lyricError);
+
+            var sanitizedBytes = LyricSanitizer.EncodeUtf8(sanitized.Text);
+            sanitizedLyricStream.Write(sanitizedBytes);
+            sanitizedLyricStream.Position = 0;
+            storedStream = sanitizedLyricStream;
+            storedLength = sanitizedBytes.Length;
+        }
+
+        var filesetVersion = new FileVersionDefinition
+        {
+            ContentType = file.ContentType,
+            ChecksumSha256 = await Checksums.GetSha256Hash(storedStream),
+            FileLocation = "--",
+            FileProviderId = provider.Id,
+            FileSizeBytes = storedLength,
+            UploadedAt = DateTimeOffset.UtcNow
+        };
+
+        // Transactions are short: the file was validated above, the upload happens after the commit.
+        var (connection, transaction) = await musicianDataAccess.CreateTransactionConnection();
+        try
+        {
+            if (track.FileSetId == null)
+            {
+                logger.LogInformation("Song={SongId} Track={TrackId} had no fileset. Creating now", songId, trackId);
+                var fileset = new FilesetDefinition
+                {
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    IsDeleted = false,
+                    OwnerId = ownerId
+                };
+                await musicianDataAccess.Fileset.SaveFileset(fileset, connection, transaction);
+                track.FileSetId = fileset.Id;
+            }
+            else
+            {
+                logger.LogInformation(
+                    "Song={SongId} Track={TrackId} has filesetId={FilesetId}. Appending new version",
+                    songId,
+                    trackId,
+                    track.FileSetId);
+            }
+
+            filesetVersion.FilesetId = track.FileSetId;
+
+            await musicianDataAccess.Fileset.SaveFilesetVersion(filesetVersion, connection, transaction);
+
+            track.VersionNumber = filesetVersion.VersionNumber;
+            await musicianDataAccess.Song.SaveSongTrack(track, connection, transaction);
+
+            transaction.Commit();
+        }
+        finally
+        {
+            transaction.Dispose();
+            connection.Dispose();
+        }
+
+        // Upload to S3, then after, add the FilesetVersion entry, and update track to point at this version
+        var folderHash = song.OwnerId % 500;
+        string key = $"songs/musician/{folderHash}/year={filesetVersion.UploadedAt.Year}/dt={filesetVersion.UploadedAt:yyyyMMdd}/{filesetVersion.Id}";
+        filesetVersion.FileLocation = $"s3://{songBucket}/{key}";
+
+        await dataTransfer.UploadData(provider, songBucket, storedStream, key, filesetVersion.ContentType, new()
+        {
+            { "owner_id", song.OwnerId.ToString() },
+            { "fileset_version_id", (filesetVersion.Id!.Value).ToString() }
+        });
+
+        await musicianDataAccess.Fileset.SaveFilesetVersion(filesetVersion);
+
+        return AccessResult<TrackItem>.Ok(new TrackItem(
+            track.Id!.Value,
+            song.Id!.Value,
+            filesetVersion.FilesetId!.Value,
+            storedLength,
+            track.Name,
+            track.Type,
+            track.Format,
+            track.CreatedAt.ToUnixTimeMilliseconds(),
+            filesetVersion.VersionNumber,
+            track.Configuration is not null ? JsonSerializer.Serialize(track.Configuration) : null));
+    }
+
+    #endregion
+
+    public async Task<AccessResult<string>> ImportSetlist(long ownerId, TierQuotaOptions limits, IFormFile? file)
+    {
+        if (file == null || file.Length == 0)
+            return AccessResult<string>.BadRequest("No file uploaded.");
+
+        if (file.Length > 100 * 1024)
+            return AccessResult<string>.BadRequest("File exceeds 100KB limit.");
+
+        var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
+        if (extension != ".zip")
+            return AccessResult<string>.BadRequest("Only .zip files are allowed.");
+
+        // TODO: handle decompress as stream - all the way down.
+        var tempFilePath = Path.GetTempFileName();
+        try
+        {
+            using (var uploadStream = file.OpenReadStream())
+            using (var fileStream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write))
+            {
+                await uploadStream.CopyToAsync(fileStream);
+            }
+
+            var request = new ImportRequest(
+                tempFilePath,
+                "musician",
+                ownerId,
+                true,
+                default,
+                limits.Setlists,
+                limits.Songs);
+
+            var result = await setlistImporter.TryLoadAsync(request);
+            if (result.success)
+                return AccessResult<string>.Ok("Playlist imported successfully");
+
+            return AccessResult<string>.BadRequest($"Failed: {result.failure}");
+        }
+        catch (QuotaExceededException ex)
+        {
+            return AccessResult<string>.Conflict(ex.Message, QuotaExceededException.ErrorCode);
+        }
+        finally
+        {
+            try { File.Delete(tempFilePath); } catch (IOException) { /* best effort */ }
+        }
+    }
+
+    private async Task<bool> OwnsSetlist(long ownerId, long setlistId)
+    {
+        var setlists = await musicianDataAccess.Setlist.GetSetLists(ownerId);
+        return setlists.Any(s => s.Id == setlistId);
+    }
+
+    private static bool IsLyricFormat(string? format)
+        => string.Equals(format, "LYRIC", StringComparison.OrdinalIgnoreCase);
+
+    private static Dictionary<string, object?>? ParseConfiguration(string? configuration) =>
+        !string.IsNullOrWhiteSpace(configuration)
+            ? JsonSerializer.Deserialize<Dictionary<string, object?>>(configuration)
+            : null;
+}
