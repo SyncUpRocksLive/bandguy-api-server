@@ -35,6 +35,7 @@ public class UserJamController(
     SetlistImporter _setListImporter,
     IOptionsMonitor<TierLimitsOptions> _tierLimits) : ControllerBase
 {
+    private const string ChannelClosingErrorCode = "CHANNEL_CLOSING";
     public record MessageBody(
         string Type,
         JsonNode Value
@@ -94,9 +95,9 @@ public class UserJamController(
     }
 
     /// <summary>
-    /// True when this connection currently has a live SSE listener registered for the channel.
-    /// NOTE: without an SSE heartbeat this can be a ghost (half-open connection). Ghosts are accepted for now:
-    /// the owning account can always delete the channel and start a new jam.
+    /// True when this connection currently has an SSE listener registered for the channel. A periodic state
+    /// broadcast detects half-open connections when the write fails; it does not prove the browser still has a
+    /// WebRTC peer connection.
     /// </summary>
     private static bool IsConnectionRegistered(string channelIdentifier, string userId, string connectionIdentifier)
     {
@@ -106,16 +107,17 @@ public class UserJamController(
 
     public void UnregisterUser(string channelIdentifier, string userId, string connectionIdentifier)
     {
-        var jamConnections = _channelMessages.GetOrAdd(channelIdentifier, static _ => new ConcurrentDictionary<string, Channel<JamChannelEvent>>());
+        if (!_channelMessages.TryGetValue(channelIdentifier, out var jamConnections))
+            return;
 
         if (jamConnections.TryRemove(ConnectionKey(userId, connectionIdentifier), out var channel))
             channel.Writer.Complete();
-
     }
 
     public bool PushMessage(string channelIdentifier, string userId, string connectionIdentifier, MessageItem message)
     {
-        var jamConnections = _channelMessages.GetOrAdd(channelIdentifier, static _ => new ConcurrentDictionary<string, Channel<JamChannelEvent>>());
+        if (!_channelMessages.TryGetValue(channelIdentifier, out var jamConnections))
+            return false;
 
         if (jamConnections.TryGetValue(ConnectionKey(userId, connectionIdentifier), out var channel))
             return channel.Writer.TryWrite(new JamChannelEvent("message", JsonSerializer.Serialize(message)));
@@ -136,6 +138,120 @@ public class UserJamController(
         foreach (var connection in jamConnections.Values)
             connection.Writer.TryWrite(evt);
     }
+
+    /// <summary>
+    /// Broadcast a safe channel-state snapshot to every registered connection. Called on a timer so idle SSE
+    /// streams stay alive and dead connections fail their next write.
+    /// </summary>
+    public static int BroadcastChannelStates()
+    {
+        var sent = 0;
+        foreach (var (_, channels) in _channels)
+        {
+            lock (channels)
+            {
+                foreach (var channel in channels)
+                {
+                    if (channel.IsClosing) continue;
+
+                    BroadcastSystemEvent(channel.Identifier, "state", ChannelStateSnapshot(channel));
+                    sent++;
+                }
+            }
+        }
+
+        return sent;
+    }
+
+    /// <summary>
+    /// Reap channels whose host SSE has been missing past the grace window, and remove closing tombstones
+    /// after their retention period. Must be called from a single maintenance loop.
+    /// </summary>
+    public static int ReapLostHosts(DateTimeOffset now, TimeSpan grace, TimeSpan tombstone)
+    {
+        var nowUtc = now.ToUnixTimeSeconds();
+        var terminated = 0;
+
+        foreach (var (_, channels) in _channels)
+        {
+            lock (channels)
+            {
+                channels.RemoveAll(c =>
+                    c.IsClosing
+                    && c.ClosingSinceUtc is { } closingSince
+                    && nowUtc - closingSince >= tombstone.TotalSeconds);
+
+                foreach (var channel in channels)
+                {
+                    if (channel.IsClosing) continue;
+
+                    var hostLive = channel.HostUser is Guid hostUser
+                        && IsConnectionRegistered(channel.Identifier, hostUser.ToString(), channel.ConnectionIdentifier);
+
+                    if (hostLive)
+                    {
+                        channel.MissingHostConnectionIdentifier = null;
+                        channel.HostMissingSinceUtc = null;
+                        continue;
+                    }
+
+                    if (channel.HostMissingSinceUtc is null
+                        || channel.MissingHostConnectionIdentifier != channel.ConnectionIdentifier)
+                    {
+                        channel.MissingHostConnectionIdentifier = channel.ConnectionIdentifier;
+                        channel.HostMissingSinceUtc = nowUtc;
+                        continue;
+                    }
+
+                    if (nowUtc - channel.HostMissingSinceUtc.Value < grace.TotalSeconds)
+                        continue;
+
+                    CloseChannel(channel, nowUtc, "host-lost");
+                    terminated++;
+                }
+            }
+        }
+
+        return terminated;
+    }
+
+    /// <summary>
+    /// Mark a channel closing, notify existing subscribers, and release their queues. The channel stays in the
+    /// owner's list as a tombstone so late joins/SSE attempts get a clear closing response until the TTL expires.
+    /// Caller must hold the owner channel-list lock.
+    /// </summary>
+    private static void CloseChannel(JamChannelDetail channel, long nowUtc, string reason)
+    {
+        if (channel.IsClosing) return;
+
+        channel.IsClosing = true;
+        channel.ClosingSinceUtc = nowUtc;
+        channel.MissingHostConnectionIdentifier = null;
+        channel.HostMissingSinceUtc = null;
+
+        BroadcastSystemEvent(channel.Identifier, "host-ended", new JsonObject
+        {
+            ["channelIdentifier"] = channel.Identifier,
+            ["hostUser"] = channel.HostUser?.ToString(),
+            ["hostConnectionIdentifier"] = channel.ConnectionIdentifier,
+            ["ownershipEpoch"] = channel.OwnershipEpoch,
+            ["reason"] = reason
+        });
+
+        if (_channelMessages.TryRemove(channel.Identifier, out var connections))
+        {
+            foreach (var connection in connections.Values)
+                connection.Writer.TryComplete();
+        }
+    }
+
+    private static JsonObject ChannelStateSnapshot(JamChannelDetail channel) => new()
+    {
+        ["channelIdentifier"] = channel.Identifier,
+        ["hostUser"] = channel.HostUser?.ToString(),
+        ["hostConnectionIdentifier"] = channel.ConnectionIdentifier,
+        ["ownershipEpoch"] = channel.OwnershipEpoch
+    };
 
     private static JamChannelDetail? findChannelByIdentifier(string channelIdentifier)
     {
@@ -170,10 +286,21 @@ public class UserJamController(
             return BadRequest(new ApiResponseDefault(false, "No 'to' User Found"));
         }
 
-        if (findChannelByIdentifier(channelIdentifier) == null)
+        var channel = findChannelByIdentifier(channelIdentifier);
+        if (channel == null)
         {
             _logger.LogWarning("Rejected jam message for unknown channel {ChannelIdentifier}.", channelIdentifier);
             return BadRequest(new ApiResponseBase<MessageItem[]>(false, null, "No Channel"));
+        }
+
+        if (channel.HostUser is not Guid hostUserId)
+            return BadRequest(new ApiResponseBase<MessageItem[]>(false, null, "No Channel"));
+
+        lock (getChannelsList(hostUserId))
+        {
+            if (channel.IsClosing)
+                return StatusCode(StatusCodes.Status410Gone,
+                    new ApiResponseDefault(false, "This jam is ending.", ChannelClosingErrorCode));
         }
 
         // FUTURE: Examine message type/data/size.
@@ -235,6 +362,10 @@ public class UserJamController(
         /// Incremented every time host ownership moves to a different connection. Clients ignore older epochs.
         /// </summary>
         public int OwnershipEpoch { get; set; }
+        public bool IsClosing { get; set; }
+        public long? ClosingSinceUtc { get; set; }
+        public string? MissingHostConnectionIdentifier { get; set; }
+        public long? HostMissingSinceUtc { get; set; }
     };
 
     public record JamChannelDetailCreate(
@@ -259,16 +390,27 @@ public class UserJamController(
 
         var channel = findChannelByIdentifier(channelIdentifier);
         if (channel == null)
-            return BadRequest(new ApiResponseBase<JamChannelDetail>(false, null, "No Channel"));
+            return NotFound(new ApiResponseBase<JamChannelDetail>(false, null, "No Channel"));
 
         // The host user can join without a code, but other users must provide the correct code to join.
         if (channel.HostUser != user.UserId && channel.Code != code)
             return BadRequest(new ApiResponseBase<JamChannelDetail>(false, null, "Invalid Code"));
 
+        if (channel.HostUser is not Guid hostUserId)
+            return BadRequest(new ApiResponseBase<JamChannelDetail>(false, null, "No Channel"));
+
+        var userChannels = getChannelsList(hostUserId);
+
         if (channel.HostUser != user.UserId)
         {
             // Non-owner: plain player join. Ownership is never touched.
-            return new ApiResponseBase<JamChannelDetail>(true, CloneForParticipant(channel, channel.Code));
+            lock (userChannels)
+            {
+                if (channel.IsClosing)
+                    return ChannelClosingResult();
+
+                return new ApiResponseBase<JamChannelDetail>(true, CloneForParticipant(channel, channel.Code));
+            }
         }
 
         // Owner account. Membership alone decides: if the current owner connection has no live SSE listener this join
@@ -276,14 +418,18 @@ public class UserJamController(
         // delegated and ownership stays put. Nothing is ever forced - host migration is cooperative (see #7).
         var tierName = User.FindFirst(TierLimitsOptions.TierClaimType)?.Value;
         var limits = _tierLimits.CurrentValue.ForTier(tierName);
-        var userChannels = getChannelsList(user.UserId);
         JamChannelDetail view;
         var ownershipChanged = false;
 
         lock (userChannels)
         {
+            if (channel.IsClosing)
+                return ChannelClosingResult();
+
             channel.TierName = string.IsNullOrWhiteSpace(tierName) ? TierLimitsOptions.DefaultTierName : tierName;
             channel.ClientsPerJam = limits.ClientsPerJam;
+            channel.MissingHostConnectionIdentifier = null;
+            channel.HostMissingSinceUtc = null;
 
             if (channel.ConnectionIdentifier != connectionIdentifier)
             {
@@ -324,6 +470,10 @@ public class UserJamController(
         return new ApiResponseBase<JamChannelDetail>(true, view);
     }
 
+    private ActionResult<ApiResponseBase<JamChannelDetail>> ChannelClosingResult() =>
+        StatusCode(StatusCodes.Status410Gone,
+            new ApiResponseBase<JamChannelDetail>(false, null, "This jam is ending. Return to the join menu.", ChannelClosingErrorCode));
+
     /// <summary>
     /// Copy of a channel as returned to one caller: carries the code only when the caller is allowed to see it and
     /// never leaks a reference to the stored (mutable) channel. Roles are a client-side concept - the API reports
@@ -355,8 +505,21 @@ public class UserJamController(
         if (channel.HostUser != user.UserId && channel.Code != code)
             return Results.Json(new ApiResponseBase<object>(false, null, "Invalid Code"), statusCode: StatusCodes.Status403Forbidden);
 
+        if (channel.HostUser is not Guid hostUserId)
+            return Results.Json(new ApiResponseBase<object>(false, null, "No Channel"), statusCode: StatusCodes.Status404NotFound);
+
+        var userChannels = getChannelsList(hostUserId);
+        ChannelReader<JamChannelEvent> reader;
+
+        lock (userChannels)
+        {
+            if (channel.IsClosing)
+                return Results.StatusCode(StatusCodes.Status204NoContent);
+
+            reader = RegisterUser(channelIdentifier, user.UserId.ToString(), connectionIdentifier);
+        }
+
         var userId = user.UserId.ToString();
-        var reader = RegisterUser(channelIdentifier, userId, connectionIdentifier);
 
         // Define an async stream using IAsyncEnumerable and SseItem
         async IAsyncEnumerable<SseItem<string>> ProduceEvents([EnumeratorCancellation] CancellationToken ct)
@@ -372,13 +535,7 @@ public class UserJamController(
                 // Flush the SSE response immediately so clients can observe `open` before the first peer message.
                 // The snapshot also tells the caller who the current host is (and whether that is them).
                 yield return new SseItem<string>(
-                    data: new JsonObject
-                    {
-                        ["channelIdentifier"] = channel.Identifier,
-                        ["hostUser"] = channel.HostUser?.ToString(),
-                        ["hostConnectionIdentifier"] = channel.ConnectionIdentifier,
-                        ["ownershipEpoch"] = channel.OwnershipEpoch
-                    }.ToJsonString(),
+                    data: ChannelStateSnapshot(channel).ToJsonString(),
                     eventType: "ready"
                 );
 
@@ -424,13 +581,15 @@ public class UserJamController(
         lock (userChannels)
         {
             // If user already has a channel with the same friendly name, return that channel instead of creating a new one.
-            var existingChannel = userChannels.FirstOrDefault(c => c.FriendlyName.Equals(create.FriendlyName, StringComparison.CurrentCultureIgnoreCase));
+            var existingChannel = userChannels.FirstOrDefault(c =>
+                !c.IsClosing
+                && c.FriendlyName.Equals(create.FriendlyName, StringComparison.CurrentCultureIgnoreCase));
             if (existingChannel != null)
                 return BadRequest(new ApiResponseBase<JamChannelDetail>(false, null, "Channel Name Already Exists"));
 
             var tierName = User.FindFirst(TierLimitsOptions.TierClaimType)?.Value;
             var limits = _tierLimits.CurrentValue.ForTier(tierName);
-            if (!limits.CanCreateJamSession(userChannels.Count))
+            if (!limits.CanCreateJamSession(userChannels.Count(c => !c.IsClosing)))
             {
                 return Conflict(QuotaExceeded<JamChannelDetail>(
                     $"Your tier allows {limits.ActiveJamSessions} active jam session(s) per account. End an existing jam before creating another."));
@@ -470,9 +629,11 @@ public class UserJamController(
         var userChannels = getChannelsList(user.UserId);
         lock (userChannels)
         {
-            userChannels.RemoveAll(x => x.Identifier.Equals(identifier, StringComparison.CurrentCultureIgnoreCase));
-            _logger.LogInformation("User {UserId} deleted channel {ChannelIdentifier}.", user.UserId, identifier);
-            _channelMessages.TryRemove(identifier, out _);
+            if (!channel.IsClosing)
+            {
+                CloseChannel(channel, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), "host-ended");
+                _logger.LogInformation("User {UserId} closed channel {ChannelIdentifier}.", user.UserId, identifier);
+            }
         }
 
         return new ApiResponseDefault();
@@ -496,20 +657,93 @@ public class UserJamController(
             lock(channel.Value)
             {
                 // Filter out Code for other users - so they can't see the channel code
-                allChannels.AddRange(channel.Value.Select(c => new JamChannelDetail(c.FriendlyName, channel.Key == user.UserId ? c.Code : "") 
-                { 
-                    Identifier = c.Identifier,
-                    HostUser = c.HostUser, 
-                    Timestamp = c.Timestamp, 
-                    HostUserName = usernameLookup[c.HostUser!.Value],
-                    TierName = c.TierName,
-                    ClientsPerJam = c.ClientsPerJam
-                }));
+                allChannels.AddRange(channel.Value
+                    .Where(c => !c.IsClosing)
+                    .Select(c => new JamChannelDetail(c.FriendlyName, channel.Key == user.UserId ? c.Code : "")
+                    {
+                        Identifier = c.Identifier,
+                        ConnectionIdentifier = c.ConnectionIdentifier,
+                        OwnershipEpoch = c.OwnershipEpoch,
+                        HostUser = c.HostUser,
+                        Timestamp = c.Timestamp,
+                        HostUserName = c.HostUser is Guid hostUser && usernameLookup.TryGetValue(hostUser, out var userName)
+                            ? userName
+                            : "Unknown User",
+                        TierName = c.TierName,
+                        ClientsPerJam = c.ClientsPerJam
+                    }));
             }
         }
 
         return new ApiResponseBase<JamChannelDetail[]>(true, [.. allChannels]);
     }
+
+    /// <summary>
+    /// DEBUG ONLY: unauthenticated snapshot of the in-memory jam state. This exists to diagnose local
+    /// channel-list/host-liveness issues and is compiled out of Release builds.
+    /// </summary>
+#if DEBUG
+    [AllowAnonymous]
+    [HttpGet("debug/static-state")]
+    public ActionResult<object> GetStaticState()
+    {
+        var nowUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        var channels = _channels
+            .Select(owner =>
+            {
+                lock (owner.Value)
+                {
+                    return new
+                    {
+                        ownerUserId = owner.Key,
+                        channels = owner.Value.Select(channel => new
+                        {
+                            channel.FriendlyName,
+                            channel.TierName,
+                            channel.ClientsPerJam,
+                            channel.ConnectionIdentifier,
+                            channel.Identifier,
+                            channel.HostUser,
+                            channel.HostUserName,
+                            channel.Timestamp,
+                            channel.OwnershipEpoch,
+                            channel.IsClosing,
+                            channel.ClosingSinceUtc,
+                            channel.MissingHostConnectionIdentifier,
+                            channel.HostMissingSinceUtc,
+                            hostSseRegistered = channel.HostUser is Guid hostUser
+                                && IsConnectionRegistered(channel.Identifier, hostUser.ToString(), channel.ConnectionIdentifier)
+                        }).ToArray()
+                    };
+                }
+            })
+            .ToArray();
+
+        var messageChannels = _channelMessages
+            .Select(channel => new
+            {
+                channelIdentifier = channel.Key,
+                connections = channel.Value.Select(connection => new
+                {
+                    key = connection.Key,
+                    readerCanCount = connection.Value.Reader.CanCount,
+                    readerCount = connection.Value.Reader.CanCount ? connection.Value.Reader.Count : 0
+                }).ToArray()
+            })
+            .ToArray();
+
+        return new
+        {
+            nowUtc,
+            ownerCount = _channels.Count,
+            channelCount = channels.Sum(owner => owner.channels.Length),
+            channels,
+            messageChannelCount = _channelMessages.Count,
+            messageChannels
+        };
+    }
+#endif
 
     private static ApiResponseBase<T> QuotaExceeded<T>(string message) =>
         new(false, default, message, QuotaExceededException.ErrorCode);

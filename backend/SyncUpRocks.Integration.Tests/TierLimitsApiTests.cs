@@ -19,6 +19,7 @@ using SyncUpRocks.Data.Access.Quotas;
 
 namespace SyncUpRocks.Integration.Tests;
 
+[Collection("JamChannels")]
 public sealed class TierLimitsApiTests(TierLimitsApiFactory factory) : IClassFixture<TierLimitsApiFactory>
 {
     [Fact]
@@ -141,7 +142,8 @@ public sealed class TierLimitsApiFactory : WebApplicationFactory<Program>
                 ["TierLimits:Pro:Setlists"] = "10",
                 ["TierLimits:Pro:Songs"] = "30",
                 ["TierLimits:Pro:ActiveJamSessions"] = "2",
-                ["TierLimits:Pro:ClientsPerJam"] = "10"
+                ["TierLimits:Pro:ClientsPerJam"] = "10",
+                ["Jam:StateBroadcastSeconds"] = "1"
             });
         });
 

@@ -9,6 +9,7 @@ using StackExchange.Redis;
 using SyncUpRocks.Api.Caches;
 using SyncUpRocks.Api.Controllers;
 using SyncUpRocks.Api.Security;
+using SyncUpRocks.Api.Services;
 using SyncUpRocks.Data.Access;
 using SyncUpRocks.Data.Access.Quotas;
 using SyncUpRocks.Data.Access.TypeHandlers;
@@ -55,6 +56,7 @@ builder.Services.AddMemoryCache();
 // Session tickets live in Postgres (durable across restarts) plus a pruner for expired rows.
 builder.Services.AddSingleton<ITicketStore, PostgresTicketStore>();
 builder.Services.AddHostedService<AuthSessionPruner>();
+builder.Services.AddHostedService<JamChannelMaintenance>();
 
 builder.Services.AddSingleton<UserMappingCache>();
 builder.Services.AddSingleton<SongInformationCache>();
