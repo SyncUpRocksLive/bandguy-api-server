@@ -17,10 +17,14 @@ public class SongWriteAccess(
     IMusicianDataAccess musicianDataAccess,
     IS3DataTransfer dataTransfer,
     IS3ClientProvider s3ClientProvider,
+    IAudioTranscoder audioTranscoder,
     SetlistImporter setlistImporter)
 {
     private static readonly string[] SupportedContentTypes =
         ["application/text", "application/lrc", "text/plain", "application/octet-stream"];
+
+    private static readonly string[] SupportedAudioContentTypes =
+        ["audio/mpeg", "audio/mp3", "audio/ogg", "application/ogg", "audio/webm", "video/webm", "application/octet-stream"];
 
     #region setlists
 
@@ -189,7 +193,7 @@ public class SongWriteAccess(
 
     #region tracks
 
-    public async Task<AccessResult<TrackCreateResponse>> CreateTrack(long ownerId, TrackCreateRequest track)
+    public async Task<AccessResult<TrackCreateResponse>> CreateTrack(long ownerId, TierQuotaOptions limits, TrackCreateRequest track)
     {
         var song = await musicianDataAccess.Song.GetSong(track.SongId);
         if (song == null || song.InTrash)
@@ -197,6 +201,16 @@ public class SongWriteAccess(
 
         if (song.OwnerId != ownerId)
             return AccessResult<TrackCreateResponse>.Forbidden("Invalid User!");
+
+        if (IsAudioFormat(track.Format))
+        {
+            var completeSong = await musicianDataAccess.GetSongComplete(track.SongId);
+            var audioTrackCount = completeSong?.Tracks.Count(t => IsAudioFormat(t.Format)) ?? 0;
+            if (!limits.CanCreateAudioTrack(audioTrackCount))
+                return AccessResult<TrackCreateResponse>.Conflict(
+                    $"Your tier allows {limits.AudioTracksPerSong} audio track per song.",
+                    QuotaExceededException.ErrorCode);
+        }
 
         var newDto = new TrackDefinition
         {
@@ -233,12 +247,18 @@ public class SongWriteAccess(
         await musicianDataAccess.Song.SaveSongTrack(existingTrack);
 
         var fileSizeBytes = 0L;
+        long? fileUploadedAtMsUtc = null;
         if (existingTrack.FileSetId.HasValue)
         {
             var completeSong = await musicianDataAccess.GetSongComplete(songId);
-            fileSizeBytes = completeSong?.LatestFileVersions
+            var versions = completeSong?.LatestFileVersions
                 .Where(version => version.FilesetId == existingTrack.FileSetId)
-                .Sum(version => version.FileSizeBytes) ?? 0;
+                .ToArray() ?? [];
+
+            fileSizeBytes = versions.Sum(version => version.FileSizeBytes);
+            fileUploadedAtMsUtc = versions.Length > 0
+                ? versions.Max(version => version.UploadedAt).ToUnixTimeMilliseconds()
+                : null;
         }
 
         return AccessResult<TrackItem>.Ok(new TrackItem(
@@ -251,7 +271,8 @@ public class SongWriteAccess(
             existingTrack.Format,
             existingTrack.CreatedAt.ToUnixTimeMilliseconds(),
             existingTrack.VersionNumber,
-            existingTrack.Configuration is not null ? JsonSerializer.Serialize(existingTrack.Configuration) : null));
+            existingTrack.Configuration is not null ? JsonSerializer.Serialize(existingTrack.Configuration) : null,
+            fileUploadedAtMsUtc));
     }
 
     public async Task<AccessResult<bool>> DeleteTrack(long ownerId, long songId, long trackId)
@@ -264,7 +285,13 @@ public class SongWriteAccess(
     /// Store a new file version for a track: validate, sanitize lyrics, write the versionset rows, upload to the
     /// song bucket, then point the track at the new version.
     /// </summary>
-    public async Task<AccessResult<TrackItem>> UploadTrackFile(long ownerId, long songId, long trackId, IFormFile? file)
+    public async Task<AccessResult<TrackItem>> UploadTrackFile(
+        long ownerId,
+        TierQuotaOptions limits,
+        long songId,
+        long trackId,
+        IFormFile? file,
+        CancellationToken cancellationToken = default)
     {
         var provider = await s3ClientProvider.GetFileProviderClient("data-store");
         if (provider == null || !provider.Buckets.TryGetValue("song", out var songBucket))
@@ -279,13 +306,9 @@ public class SongWriteAccess(
         if (file == null || file.Length == 0)
             return AccessResult<TrackItem>.BadRequest("No file uploaded.");
 
-        // Transport cap. LyricSanitizer.MaxBytes is the same number, so the editor can refuse an oversized
-        // lyric before it ever reaches this 413.
-        if (file.Length > LyricSanitizer.MaxBytes)
+        // Outermost bound this endpoint accepts; lyric and audio limits are enforced once the track format is known.
+        if (file.Length > AudioLimits.MaxUploadBytes)
             return AccessResult<TrackItem>.BadRequest("File exceeds limit.");
-
-        if (!SupportedContentTypes.Contains(file.ContentType.ToLowerInvariant()))
-            return AccessResult<TrackItem>.BadRequest("Unsupported Content Type");
 
         using var uploadStream = file.OpenReadStream();
         if (!uploadStream.CanSeek)
@@ -304,9 +327,37 @@ public class SongWriteAccess(
         if (song.OwnerId != ownerId)
             return AccessResult<TrackItem>.Forbidden("Invalid Owner");
 
-        using var sanitizedLyricStream = new MemoryStream();
-        Stream storedStream = uploadStream;
-        var storedLength = file.Length;
+        var isAudio = IsAudioFormat(track.Format);
+        if (!isAudio && file.Length > LyricSanitizer.MaxBytes)
+            return AccessResult<TrackItem>.BadRequest("File exceeds limit.");
+
+        var contentType = file.ContentType.ToLowerInvariant();
+        var supportedContentTypes = isAudio ? SupportedAudioContentTypes : SupportedContentTypes;
+        if (!supportedContentTypes.Contains(contentType))
+            return AccessResult<TrackItem>.BadRequest("Unsupported Content Type");
+
+        if (isAudio)
+        {
+            if (file.Length > limits.AudioUploadBytes)
+                return AccessResult<TrackItem>.Conflict(
+                    $"Your tier allows audio uploads up to {limits.AudioUploadMegabytes} MB.",
+                    QuotaExceededException.ErrorCode);
+
+            // The transcode owns a temp directory and the read stream points into it: both are disposed on the way
+            // out, so the encoded audio is never buffered in memory.
+            using var transcode = await audioTranscoder.ToOpusWebmAsync(uploadStream, limits.AudioStoredBytes, cancellationToken);
+            if (!transcode.Success)
+                return AccessResult<TrackItem>.BadRequest(transcode.Error ?? "The audio could not be processed.");
+
+            if (transcode.Length > limits.AudioStoredBytes)
+                return AccessResult<TrackItem>.Conflict(
+                    $"Your tier allows {limits.AudioStoredMegabytes} MB of stored audio per track.",
+                    QuotaExceededException.ErrorCode);
+
+            using var transcoded = transcode.OpenRead();
+            return await StoreVersion(transcoded, transcode.Length, AudioLimits.StoredContentType);
+        }
+
         if (IsLyricFormat(track.Format))
         {
             using var lyricBuffer = new MemoryStream();
@@ -333,86 +384,92 @@ public class SongWriteAccess(
                 return AccessResult<TrackItem>.BadRequest(lyricError);
 
             var sanitizedBytes = LyricSanitizer.EncodeUtf8(sanitized.Text);
-            sanitizedLyricStream.Write(sanitizedBytes);
-            sanitizedLyricStream.Position = 0;
-            storedStream = sanitizedLyricStream;
-            storedLength = sanitizedBytes.Length;
+            lyricBuffer.Write(sanitizedBytes);
+
+            return await StoreVersion(lyricBuffer, sanitizedBytes.Length, file.ContentType);
         }
 
-        var filesetVersion = new FileVersionDefinition
-        {
-            ContentType = file.ContentType,
-            ChecksumSha256 = await Checksums.GetSha256Hash(storedStream),
-            FileLocation = "--",
-            FileProviderId = provider.Id,
-            FileSizeBytes = storedLength,
-            UploadedAt = DateTimeOffset.UtcNow
-        };
+        return await StoreVersion(uploadStream, file.Length, file.ContentType);
 
-        // Transactions are short: the file was validated above, the upload happens after the commit.
-        var (connection, transaction) = await musicianDataAccess.CreateTransactionConnection();
-        try
+        // Shared tail: checksum, versionset row, S3 upload. Takes a stream so callers decide where the bytes live.
+        async Task<AccessResult<TrackItem>> StoreVersion(Stream content, long length, string storedContentType)
         {
-            if (track.FileSetId == null)
+            var filesetVersion = new FileVersionDefinition
             {
-                logger.LogInformation("Song={SongId} Track={TrackId} had no fileset. Creating now", songId, trackId);
-                var fileset = new FilesetDefinition
+                ContentType = storedContentType,
+                ChecksumSha256 = await Checksums.GetSha256Hash(content),
+                FileLocation = "--",
+                FileProviderId = provider.Id,
+                FileSizeBytes = length,
+                UploadedAt = DateTimeOffset.UtcNow
+            };
+
+            // Transactions are short: the file was validated above, the upload happens after the commit.
+            var (connection, transaction) = await musicianDataAccess.CreateTransactionConnection();
+            try
+            {
+                if (track.FileSetId == null)
                 {
-                    CreatedAt = DateTimeOffset.UtcNow,
-                    IsDeleted = false,
-                    OwnerId = ownerId
-                };
-                await musicianDataAccess.Fileset.SaveFileset(fileset, connection, transaction);
-                track.FileSetId = fileset.Id;
+                    logger.LogInformation("Song={SongId} Track={TrackId} had no fileset. Creating now", songId, trackId);
+                    var fileset = new FilesetDefinition
+                    {
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        IsDeleted = false,
+                        OwnerId = ownerId
+                    };
+                    await musicianDataAccess.Fileset.SaveFileset(fileset, connection, transaction);
+                    track.FileSetId = fileset.Id;
+                }
+                else
+                {
+                    logger.LogInformation(
+                        "Song={SongId} Track={TrackId} has filesetId={FilesetId}. Appending new version",
+                        songId,
+                        trackId,
+                        track.FileSetId);
+                }
+
+                filesetVersion.FilesetId = track.FileSetId;
+
+                await musicianDataAccess.Fileset.SaveFilesetVersion(filesetVersion, connection, transaction);
+
+                track.VersionNumber = filesetVersion.VersionNumber;
+                await musicianDataAccess.Song.SaveSongTrack(track, connection, transaction);
+
+                transaction.Commit();
             }
-            else
+            finally
             {
-                logger.LogInformation(
-                    "Song={SongId} Track={TrackId} has filesetId={FilesetId}. Appending new version",
-                    songId,
-                    trackId,
-                    track.FileSetId);
+                transaction.Dispose();
+                connection.Dispose();
             }
 
-            filesetVersion.FilesetId = track.FileSetId;
+            // Upload to S3, then after, add the FilesetVersion entry, and update track to point at this version
+            var folderHash = song.OwnerId % 500;
+            string key = $"songs/musician/{folderHash}/year={filesetVersion.UploadedAt.Year}/dt={filesetVersion.UploadedAt:yyyyMMdd}/{filesetVersion.Id}";
+            filesetVersion.FileLocation = $"s3://{songBucket}/{key}";
 
-            await musicianDataAccess.Fileset.SaveFilesetVersion(filesetVersion, connection, transaction);
+            await dataTransfer.UploadData(provider, songBucket, content, key, filesetVersion.ContentType, new()
+            {
+                { "owner_id", song.OwnerId.ToString() },
+                { "fileset_version_id", (filesetVersion.Id!.Value).ToString() }
+            });
 
-            track.VersionNumber = filesetVersion.VersionNumber;
-            await musicianDataAccess.Song.SaveSongTrack(track, connection, transaction);
+            await musicianDataAccess.Fileset.SaveFilesetVersion(filesetVersion);
 
-            transaction.Commit();
+            return AccessResult<TrackItem>.Ok(new TrackItem(
+                track.Id!.Value,
+                song.Id!.Value,
+                filesetVersion.FilesetId!.Value,
+                length,
+                track.Name,
+                track.Type,
+                track.Format,
+                track.CreatedAt.ToUnixTimeMilliseconds(),
+                filesetVersion.VersionNumber,
+                track.Configuration is not null ? JsonSerializer.Serialize(track.Configuration) : null,
+                filesetVersion.UploadedAt.ToUnixTimeMilliseconds()));
         }
-        finally
-        {
-            transaction.Dispose();
-            connection.Dispose();
-        }
-
-        // Upload to S3, then after, add the FilesetVersion entry, and update track to point at this version
-        var folderHash = song.OwnerId % 500;
-        string key = $"songs/musician/{folderHash}/year={filesetVersion.UploadedAt.Year}/dt={filesetVersion.UploadedAt:yyyyMMdd}/{filesetVersion.Id}";
-        filesetVersion.FileLocation = $"s3://{songBucket}/{key}";
-
-        await dataTransfer.UploadData(provider, songBucket, storedStream, key, filesetVersion.ContentType, new()
-        {
-            { "owner_id", song.OwnerId.ToString() },
-            { "fileset_version_id", (filesetVersion.Id!.Value).ToString() }
-        });
-
-        await musicianDataAccess.Fileset.SaveFilesetVersion(filesetVersion);
-
-        return AccessResult<TrackItem>.Ok(new TrackItem(
-            track.Id!.Value,
-            song.Id!.Value,
-            filesetVersion.FilesetId!.Value,
-            storedLength,
-            track.Name,
-            track.Type,
-            track.Format,
-            track.CreatedAt.ToUnixTimeMilliseconds(),
-            filesetVersion.VersionNumber,
-            track.Configuration is not null ? JsonSerializer.Serialize(track.Configuration) : null));
     }
 
     #endregion
@@ -472,6 +529,9 @@ public class SongWriteAccess(
 
     private static bool IsLyricFormat(string? format)
         => string.Equals(format, "LYRIC", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAudioFormat(string? format)
+        => string.Equals(format, "AUDIO", StringComparison.OrdinalIgnoreCase);
 
     private static Dictionary<string, object?>? ParseConfiguration(string? configuration) =>
         !string.IsNullOrWhiteSpace(configuration)

@@ -11,10 +11,7 @@ using System.Runtime.CompilerServices;
 using SyncUpRocks.Api.Caches;
 using SyncUpRocks.Api.Security;
 using SyncUpRocks.Api.Services;
-using SyncUpRocks.Data.Access.Musician.Interfaces;
 using SyncUpRocks.Data.Access.Quotas;
-using SyncUpRocks.Data.Access.S3;
-using SyncUpRocks.Data.Importers.SetList.v1;
 using SyncUpRocks.Types;
 using System.Threading.Channels;
 
@@ -29,11 +26,6 @@ namespace SyncUpRocks.Api.Controllers.User;
 public class UserJamController(
     ILogger<UserJamController> _logger,
     UserMappingCache _userMappingCache,
-    IMusicianDataAccess _musicianDataAccess,
-    SongInformationCache _songInformationCache,
-    IS3DataTransfer _dataTransfer,
-    IS3ClientProvider _s3ClientProvider,
-    SetlistImporter _setListImporter,
     IOptionsMonitor<TierLimitsOptions> _tierLimits,
     JamTicketService _jamTickets) : ControllerBase
 {

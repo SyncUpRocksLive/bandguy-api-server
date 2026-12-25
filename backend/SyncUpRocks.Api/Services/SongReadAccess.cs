@@ -69,6 +69,7 @@ public class SongReadAccess(
             return null;
 
         var fileSizeByFilesetId = FileSizeByFilesetId(data.LatestFileVersions);
+        var fileUploadMsByFilesetId = FileUploadMsByFilesetId(data.LatestFileVersions);
         var tracksBySong = data.Tracks.ToLookup(t => t.SongId);
 
         var songs = data.Songs
@@ -78,7 +79,8 @@ public class SongReadAccess(
                 data.Set.OwnerId,
                 s.SetOrder,
                 tracksBySong[s.Id!.Value],
-                fileSizeByFilesetId))
+                fileSizeByFilesetId,
+                fileUploadMsByFilesetId))
             .ToArray();
 
         return new SetCompleteItem(
@@ -96,6 +98,7 @@ public class SongReadAccess(
             return null;
 
         var fileSizeByFilesetId = FileSizeByFilesetId(data.LatestFileVersions);
+        var fileUploadMsByFilesetId = FileUploadMsByFilesetId(data.LatestFileVersions);
         var tracks = data.Tracks.ToLookup(t => t.SongId);
 
         return ProjectSong(
@@ -103,7 +106,8 @@ public class SongReadAccess(
             data.Song.OwnerId,
             setOrder: 0,
             tracks[data.Song.Id!.Value],
-            fileSizeByFilesetId);
+            fileSizeByFilesetId,
+            fileUploadMsByFilesetId);
     }
 
     public Task<FilesetDefinition?> GetFileset(long filesetId)
@@ -140,16 +144,25 @@ public class SongReadAccess(
             .GroupBy(version => version.FilesetId!.Value)
             .ToDictionary(group => group.Key, group => group.Sum(version => version.FileSizeBytes));
 
+    private static Dictionary<long, long?> FileUploadMsByFilesetId(IEnumerable<FileVersionDefinition> versions) =>
+        versions
+            .Where(version => version.FilesetId.HasValue)
+            .GroupBy(version => version.FilesetId!.Value)
+            .ToDictionary(group => group.Key, group => (long?)group.Max(version => version.UploadedAt).ToUnixTimeMilliseconds());
+
     private static SongItem ProjectSong(
         SongDefinition song,
         long musicianId,
         int setOrder,
         IEnumerable<TrackDefinition> tracks,
-        Dictionary<long, long> fileSizeByFilesetId)
+        Dictionary<long, long> fileSizeByFilesetId,
+        Dictionary<long, long?> fileUploadMsByFilesetId)
     {
         var trackList = tracks.ToArray();
         long SizeOf(TrackDefinition track) =>
             track.FileSetId.HasValue ? fileSizeByFilesetId.GetValueOrDefault(track.FileSetId.Value) : 0;
+        long? LatestFileUploadMs(TrackDefinition track) =>
+            track.FileSetId.HasValue ? fileUploadMsByFilesetId.GetValueOrDefault(track.FileSetId.Value) : null;
 
         return new SongItem(
             Id: song.Id!.Value,
@@ -171,7 +184,8 @@ public class SongReadAccess(
                     Format: t.Format,
                     CreatedAtMsUtc: t.CreatedAt.ToUnixTimeMilliseconds(),
                     VersionNumber: t.VersionNumber,
-                    Configuration: t.Configuration is not null ? JsonSerializer.Serialize(t.Configuration) : null))
+                    Configuration: t.Configuration is not null ? JsonSerializer.Serialize(t.Configuration) : null,
+                    FileUploadedAtMsUtc: LatestFileUploadMs(t)))
                 .ToArray());
     }
 }

@@ -6,6 +6,9 @@ public sealed class TierQuotaOptions
     public int Songs { get; set; }
     public int ActiveJamSessions { get; set; }
     public int ClientsPerJam { get; set; }
+    public int AudioTracksPerSong { get; set; }
+    public int AudioUploadMegabytes { get; set; }
+    public int AudioStoredMegabytes { get; set; }
 
     public bool CanCreateSetlist(long currentCount) => currentCount >= 0 && currentCount < Setlists;
 
@@ -13,6 +16,12 @@ public sealed class TierQuotaOptions
         currentCount >= 0 && additionalCount >= 0 && (long)currentCount + additionalCount <= Songs;
 
     public bool CanCreateJamSession(int currentCount) => currentCount >= 0 && currentCount < ActiveJamSessions;
+
+    public bool CanCreateAudioTrack(long currentCount) => currentCount >= 0 && currentCount < AudioTracksPerSong;
+
+    public long AudioUploadBytes => AudioUploadMegabytes * 1024L * 1024L;
+
+    public long AudioStoredBytes => AudioStoredMegabytes * 1024L * 1024L;
 }
 
 public sealed class TierLimitsOptions : Dictionary<string, TierQuotaOptions>

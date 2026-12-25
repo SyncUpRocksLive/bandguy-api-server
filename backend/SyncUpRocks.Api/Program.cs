@@ -46,9 +46,14 @@ builder.Services
             && limits.Setlists > 0
             && limits.Songs > 0
             && limits.ActiveJamSessions > 0
-            && limits.ClientsPerJam > 0),
+            && limits.ClientsPerJam > 0
+            && limits.AudioTracksPerSong > 0
+            && limits.AudioUploadMegabytes > 0
+            && limits.AudioStoredMegabytes > 0),
         "TierLimits must define positive limits for Basic and every configured tier.")
     .ValidateOnStart();
+
+builder.Services.AddSingleton<IAudioTranscoder, FfmpegAudioTranscoder>();
 
 builder.Services.AddHybridCache();
 builder.Services.AddMemoryCache();

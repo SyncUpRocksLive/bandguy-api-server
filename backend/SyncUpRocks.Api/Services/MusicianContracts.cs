@@ -30,7 +30,8 @@ public record TrackItem(
     string Format,
     long CreatedAtMsUtc,
     int? VersionNumber,
-    string? Configuration);
+    string? Configuration,
+    long? FileUploadedAtMsUtc);
 
 public record SongItem(
     long Id,

@@ -139,10 +139,16 @@ public sealed class TierLimitsApiFactory : WebApplicationFactory<Program>
                 ["TierLimits:Basic:Songs"] = "15",
                 ["TierLimits:Basic:ActiveJamSessions"] = "1",
                 ["TierLimits:Basic:ClientsPerJam"] = "5",
+                ["TierLimits:Basic:AudioTracksPerSong"] = "1",
+                ["TierLimits:Basic:AudioUploadMegabytes"] = "25",
+                ["TierLimits:Basic:AudioStoredMegabytes"] = "6",
                 ["TierLimits:Pro:Setlists"] = "10",
                 ["TierLimits:Pro:Songs"] = "30",
                 ["TierLimits:Pro:ActiveJamSessions"] = "2",
                 ["TierLimits:Pro:ClientsPerJam"] = "10",
+                ["TierLimits:Pro:AudioTracksPerSong"] = "3",
+                ["TierLimits:Pro:AudioUploadMegabytes"] = "50",
+                ["TierLimits:Pro:AudioStoredMegabytes"] = "12",
                 ["Jam:StateBroadcastSeconds"] = "1"
             });
         });

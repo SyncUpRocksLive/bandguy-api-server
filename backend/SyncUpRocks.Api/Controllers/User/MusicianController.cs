@@ -212,7 +212,7 @@ public class MusicianController(
         if (user is null)
             return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
 
-        var result = await songWriteAccess.CreateTrack(user.Id, track);
+        var result = await songWriteAccess.CreateTrack(user.Id, Limits(), track);
         return this.ToApiResponse(result);
     }
 
@@ -243,14 +243,14 @@ public class MusicianController(
     [HttpPost("songs/{songId}/tracks/{trackId}/fileset/new")]
     [Authorize(Policy = AuthPolicies.EditSongs)]
     [EnableRateLimiting("upload_limit")]
-    [RequestSizeLimit(15000)]
+    [RequestSizeLimit(31 * 1024 * 1024)] // 30 MB hard cap; the service applies the tier limit on top
     public async Task<IActionResult> UploadTrackFile([FromForm] IFormFile file, long songId, long trackId, CancellationToken cancellationToken)
     {
         var user = await CurrentUser(cancellationToken);
         if (user is null)
             return Unauthorized(new ApiResponseDefault(false, "Invalid User"));
 
-        var result = await songWriteAccess.UploadTrackFile(user.Id, songId, trackId, file);
+        var result = await songWriteAccess.UploadTrackFile(user.Id, Limits(), songId, trackId, file, cancellationToken);
         return this.ToApiResponse(result);
     }
 

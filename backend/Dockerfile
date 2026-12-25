@@ -25,7 +25,8 @@ RUN dotnet publish "SyncUpRocks.Api.csproj" \
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y libgssapi-krb5-2 && rm -rf /var/lib/apt/lists/*
+# ffmpeg validates and re-encodes uploaded audio tracks (Opus/WebM) before they reach S3.
+RUN apt-get update && apt-get install -y --no-install-recommends libgssapi-krb5-2 ffmpeg && rm -rf /var/lib/apt/lists/*
 
 ENV ASPNETCORE_HTTP_PORTS=9001
 ENV ASPNETCORE_ENVIRONMENT=Production

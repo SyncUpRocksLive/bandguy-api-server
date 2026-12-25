@@ -1,5 +1,4 @@
-﻿using System.IO.Compression;
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Data;
 using System.Text;
 using System.Text.Json;
@@ -127,8 +126,9 @@ public class SetlistImporter(
         {
             _logger.LogInformation("Beginning Import...");
 
-            // Extract zip file
-            ZipFile.ExtractToDirectory(request.FilePath, tempFolder);
+            // Extract zip file - bounded, because the archive is attacker-supplied.
+            if (!ArchiveExtractor.TryExtract(request.FilePath, tempFolder, out var extractError))
+                throw new InvalidOperationException(extractError ?? "Invalid archive");
 
             // Load setlist.json
             string setlistPath = Path.Combine(tempFolder, "setlist.json");
@@ -148,12 +148,20 @@ public class SetlistImporter(
             if (setlist == null)
                 throw new InvalidOperationException("Failed to deserialize setlist.json");
 
+            if (setlist.Songs.Length > ArchiveLimits.MaxSongs)
+                throw new InvalidOperationException($"Setlist declares {setlist.Songs.Length} songs; the limit is {ArchiveLimits.MaxSongs}");
+
             // Load detail.json for each song
             _logger.LogInformation("Parsing Songs");
-            string songsBasePath = Path.Combine(tempFolder, "songs");
             foreach (var song in setlist.Songs)
             {
-                string detailPath = Path.Combine(songsBasePath, song.SongPath, "detail.json");
+                if (!ArchiveLimits.IsSafeSegment(song.SongPath))
+                    throw new InvalidOperationException($"Invalid song_path '{song.SongPath}'");
+
+                var songDirectory = Path.Combine("songs", song.SongPath!);
+                if (!ArchiveExtractor.TryResolveFile(tempFolder, Path.Combine(songDirectory, "detail.json"), out var detailPath))
+                    throw new InvalidOperationException($"Invalid song_path '{song.SongPath}'");
+
                 fileInfo = new FileInfo(detailPath);
                 if (!fileInfo.Exists || fileInfo.Length > 50_000)
                     throw new InvalidOperationException($"Error: Invalid detail.json '{song.SongPath}' at {detailPath}");
@@ -164,10 +172,17 @@ public class SetlistImporter(
                 if (songDetails != null)
                 {
                     song.Tracks = songDetails.Tracks;
+                    if (song.Tracks.Length > ArchiveLimits.MaxTracksPerSong)
+                        throw new InvalidOperationException($"Song '{song.Name}' declares {song.Tracks.Length} tracks; the limit is {ArchiveLimits.MaxTracksPerSong}");
+
                     for (var i = 0; i < song.Tracks.Length; i++)
                     {
                         var track = song.Tracks[i];
-                        var trackPath = Path.Combine(songsBasePath, song.SongPath, $"{i}.lrc"); // TODO: check ext/type
+
+                        // TODO: check ext/type
+                        if (!ArchiveExtractor.TryResolveFile(tempFolder, Path.Combine(songDirectory, $"{i}.lrc"), out var trackPath))
+                            throw new InvalidOperationException($"Invalid song_path '{song.SongPath}'");
+
                         var trackFileInfo = new FileInfo(trackPath);
                         if (trackFileInfo.Exists && trackFileInfo.Length > 0)
                         {
