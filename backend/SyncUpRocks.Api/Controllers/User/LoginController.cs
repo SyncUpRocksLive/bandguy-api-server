@@ -1,19 +1,16 @@
 ﻿using SyncUpRocks.Api.Controllers.User.Models.v1;
 using SyncUpRocks.Api.Security;
-using SyncUpRocks.Api.Settings;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Options;
 
 namespace SyncUpRocks.Api.Controllers.User;
 
 [ApiController]
 [Route("api/auth")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None, Duration = 0)]
-public class LoginController(
-    IOptions<AuthenticationSettings> _authenticationSettingsOption) : ControllerBase
+public class LoginController : ControllerBase
 {
     [HttpGet("login")]
     public IActionResult Login(string? returnUrl)
@@ -53,25 +50,5 @@ public class LoginController(
     public IActionResult Logout()
     {
         return SignOut(new AuthenticationProperties { RedirectUri = "/" }, CookieAuthenticationDefaults.AuthenticationScheme, OpenIdConnectDefaults.AuthenticationScheme);
-    }
-
-    [HttpGet("debug")]
-    public IActionResult DebugClaims(string? passPhrase)
-    {
-        if (_authenticationSettingsOption.Value.DebugPassPhrase != passPhrase)
-            return Unauthorized();
-
-        return Ok(new
-        {
-            Request.Scheme,
-            Host = Request.Host.Value,
-            RemoteIp = HttpContext.Connection.RemoteIpAddress?.ToString(),
-            Request.Headers,
-            UserIdentity = new
-            {
-                User.Identity?.IsAuthenticated,
-                Claims = User.Claims.Select(c => new { c.Type, c.Value })
-            },
-        });
     }
 }

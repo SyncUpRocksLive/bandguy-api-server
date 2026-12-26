@@ -23,14 +23,14 @@ public static class UserControllerExtensions
         if (controller.User.Identity == null)
             return new ApiPrincipal(false, Guid.Empty, "", "", [], controller.User);
 
-        var sub = controller.User.FindFirst("sub")?.Value;
+        var sub = controller.User.FindFirst(AuthClaimTypes.Subject)?.Value;
 
         return new ApiPrincipal(
             controller.User.Identity.IsAuthenticated,
             sub != null ? Guid.Parse(sub) : Guid.Empty,
             controller.User.FindFirst("name")?.Value ?? "",
             controller.User.FindFirst("preferred_username")?.Value ?? "",
-            controller.User.FindAll("roles").Select(c => c.Value).Distinct(StringComparer.Ordinal).ToArray(),
+            controller.User.FindAll(AuthClaimTypes.Roles).Select(c => c.Value).Distinct(StringComparer.Ordinal).ToArray(),
             controller.User
         );
     }

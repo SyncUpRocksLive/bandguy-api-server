@@ -4,8 +4,6 @@ namespace SyncUpRocks.Api.Settings;
 
 public class AuthenticationSettings
 {
-    public string? DebugPassPhrase { get; set; }
-
     public ProxySettings ProxySettings { get; set; } = new();
 
     public OpenIdConnectOptions OpenIdConnectOptions { get; set; } = new();

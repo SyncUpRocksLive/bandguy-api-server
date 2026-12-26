@@ -110,13 +110,8 @@ builder.Services.AddRateLimiter(options =>
     // Define the "upload_limit" policy
     options.AddPolicy("upload_limit", httpContext =>
     {
-        // Get the UserID from your Keycloak/JWT claims
-        // Fallback to IP address for unauthenticated requests (safety first!)
-        var userId = httpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-                     ?? httpContext.Connection.RemoteIpAddress?.ToString()
-                     ?? "anonymous";
-
-        return RateLimitPartition.GetTokenBucketLimiter(userId, _ => new TokenBucketRateLimiterOptions
+        // Per account when signed in, otherwise per IP (see RateLimitKeys and AuthClaimTypes).
+        return RateLimitPartition.GetTokenBucketLimiter(RateLimitKeys.UploadKey(httpContext), _ => new TokenBucketRateLimiterOptions
         {
             TokenLimit = 10,             // Can burst up to 10 uploads instantly
             ReplenishmentPeriod = TimeSpan.FromMinutes(1),
@@ -145,7 +140,7 @@ builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy(AuthPolicies.EditSongs, policy => policy
         .RequireAuthenticatedUser()
-        .RequireClaim("roles", AuthPolicies.MixingStationRole));
+        .RequireClaim(AuthClaimTypes.Roles, AuthPolicies.MixingStationRole));
 });
 
 var app = builder.Build();
