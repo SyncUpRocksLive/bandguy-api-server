@@ -114,22 +114,26 @@ public class SongReadAccess(
         => musicianDataAccess.Fileset.GetFilesetById(filesetId);
 
     /// <summary>
-    /// Open a stored file version for streaming. Exactly one of <paramref name="fileVersionId"/> (row id) or
-    /// <paramref name="versionNumber"/> (per-fileset version) selects the version; neither means "latest".
+    /// Resolve the stored version to serve. Exactly one of <paramref name="fileVersionId"/> (row id) or
+    /// <paramref name="versionNumber"/> (per-fileset version) selects it; neither means "latest".
     /// </summary>
-    public async Task<FileVersionContent?> OpenFileVersion(long filesetId, long? fileVersionId, int? versionNumber)
+    public async Task<FileVersionDefinition?> GetFileVersion(long filesetId, long? fileVersionId, int? versionNumber)
     {
         var versions = await musicianDataAccess.Fileset.GetFileVersions(filesetId, onlyLatest: false);
 
-        FileVersionDefinition? version;
         if (fileVersionId is long id)
-            version = versions.FirstOrDefault(f => f.Id == id);
-        else if (versionNumber is int number)
-            version = versions.FirstOrDefault(f => f.VersionNumber == number);
-        else
-            version = versions.OrderByDescending(f => f.VersionNumber).FirstOrDefault();
+            return versions.FirstOrDefault(f => f.Id == id);
 
-        if (version?.FileProviderId is not long providerId)
+        if (versionNumber is int number)
+            return versions.FirstOrDefault(f => f.VersionNumber == number);
+
+        return versions.OrderByDescending(f => f.VersionNumber).FirstOrDefault();
+    }
+
+    /// <summary>Open an already resolved version; callers that need validators resolve it first.</summary>
+    public async Task<FileVersionContent?> OpenFileVersion(FileVersionDefinition version)
+    {
+        if (version.FileProviderId is not long providerId)
             return null;
 
         var stream = await dataTransfer.GetDataStream(providerId, version.FileLocation);

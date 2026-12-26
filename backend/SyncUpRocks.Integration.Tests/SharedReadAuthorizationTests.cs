@@ -16,6 +16,7 @@ using Microsoft.Extensions.Options;
 using SyncUpRocks.Api.Services;
 using SyncUpRocks.Data.Access.Account;
 using SyncUpRocks.Data.Access.Musician.Interfaces;
+using SyncUpRocks.Data.Access.S3;
 
 namespace SyncUpRocks.Integration.Tests;
 
@@ -115,6 +116,52 @@ public sealed class SharedReadAuthorizationTests(SharedReadApiFactory factory) :
         }
     }
 
+    [Fact]
+    public async Task SharedFileDataIsPrivateImmutableAndRevalidates()
+    {
+        var hostUser = Guid.NewGuid();
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Test-User", Guid.NewGuid().ToString());
+        client.DefaultRequestHeaders.Add("X-Jam-Ticket", IssueTicket(hostUser));
+
+        var url = $"/api/musician/shared/{hostUser}/file/{FilesetTestData.FilesetId}/data?fileVersion=1";
+        using var first = await client.GetAsync(url);
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(FilesetTestData.Payload, await first.Content.ReadAsByteArrayAsync());
+        Assert.Equal("audio/webm", first.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(FilesetTestData.UploadedAt, first.Content.Headers.LastModified);
+        Assert.Contains("private", CacheControl(first));
+        Assert.Contains("max-age=31536000", CacheControl(first));
+        Assert.Contains("immutable", CacheControl(first));
+
+        var etag = first.Headers.ETag;
+        Assert.NotNull(etag);
+
+        using var revalidate = new HttpRequestMessage(HttpMethod.Get, url);
+        revalidate.Headers.IfNoneMatch.Add(etag!);
+        using var second = await client.SendAsync(revalidate);
+
+        Assert.Equal(HttpStatusCode.NotModified, second.StatusCode);
+    }
+
+    [Fact]
+    public async Task OwnerLatestFileAliasRevalidatesInsteadOfCachingImmutably()
+    {
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Test-User", Guid.NewGuid().ToString());
+
+        using var response = await client.GetAsync($"/api/musician/file/{FilesetTestData.FilesetId}/data");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("private", CacheControl(response));
+        Assert.Contains("no-cache", CacheControl(response));
+        Assert.DoesNotContain("immutable", CacheControl(response));
+    }
+
+    private static string CacheControl(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("Cache-Control", out var values) ? string.Join(", ", values) : "";
+
     private string IssueTicket(Guid hostUser)
     {
         var tickets = factory.Services.GetRequiredService<JamTicketService>();
@@ -145,6 +192,8 @@ public sealed class SharedReadApiFactory : WebApplicationFactory<Program>
             services.AddSingleton<IUserAccountService, TestUserAccountService>();
             services.RemoveAll<IMusicianDataAccess>();
             services.AddSingleton<IMusicianDataAccess>(SongData);
+            services.RemoveAll<IS3DataTransfer>();
+            services.AddSingleton<IS3DataTransfer, FilesetTestData>();
 
             services.AddAuthentication(options =>
             {
@@ -181,7 +230,7 @@ public sealed class SongReadTestData : IMusicianDataAccess
 
     public IMusicianSetlistAccess Setlist => throw new NotSupportedException();
     public IMusicianSongAccess Song => throw new NotSupportedException();
-    public IMusicianFilesetAccess Fileset => throw new NotSupportedException();
+    public IMusicianFilesetAccess Fileset { get; } = new FilesetTestData();
 
     public Task<(IDbConnection connection, IDbTransaction transaction)> CreateTransactionConnection() =>
         throw new NotSupportedException();
@@ -215,4 +264,59 @@ public sealed class SongReadTestData : IMusicianDataAccess
             [],
             [],
             []));
+}
+
+/// <summary>
+/// One stored file version owned by <see cref="LocalOwnerId"/>: a fake fileset provider plus the fake S3 body it
+/// streams from. Bytes are synthetic - the content never matters, only what the response promises about it.
+/// </summary>
+public sealed class FilesetTestData : IMusicianFilesetAccess, IS3DataTransfer
+{
+    public const long FilesetId = 700;
+    public const long VersionRowId = 701;
+
+    public static readonly byte[] Payload = "It's a test line"u8.ToArray();
+    public static readonly DateTimeOffset UploadedAt = DateTimeOffset.UnixEpoch;
+    public static readonly string Checksum = "6c6976656c792d73796e746865746963";
+
+    private static readonly FileVersionDefinition StoredVersion = new()
+    {
+        Id = VersionRowId,
+        FilesetId = FilesetId,
+        VersionNumber = 1,
+        FileProviderId = 1,
+        FileLocation = "s3://song/test/key",
+        FileSizeBytes = Payload.Length,
+        ContentType = "audio/webm",
+        ChecksumSha256 = Checksum,
+        UploadedAt = UploadedAt
+    };
+
+    public Task SaveFileset(FilesetDefinition filesetDefinition, IDbConnection? connection = null, IDbTransaction? transaction = null) =>
+        throw new NotSupportedException();
+
+    public Task<IList<FileVersionDefinition>> GetFileVersions(long filesetId, bool onlyLatest = true, IDbConnection? connection = null, IDbTransaction? transaction = null) =>
+        Task.FromResult<IList<FileVersionDefinition>>([StoredVersion]);
+
+    public Task<FilesetDefinition?> GetFilesetById(long filesetId, IDbConnection? connection = null, IDbTransaction? transaction = null) =>
+        Task.FromResult<FilesetDefinition?>(filesetId == FilesetId
+            ? new FilesetDefinition { Id = FilesetId, OwnerId = 42, CreatedAt = UploadedAt }
+            : null);
+
+    public Task<IList<FilesetDefinition>> GetFilesetsByOwner(long ownerId, IDbConnection? connection = null, IDbTransaction? transaction = null) =>
+        throw new NotSupportedException();
+
+    public Task SaveFilesetVersion(FileVersionDefinition filesetVersionDefinition, IDbConnection? connection = null, IDbTransaction? transaction = null) =>
+        throw new NotSupportedException();
+
+    public Task<Stream> GetDataStream(long providerId, string path) =>
+        Task.FromResult<Stream>(new MemoryStream(Payload, writable: false));
+
+    public Task UploadData(string dataStore, string bucketKey, Stream stream, string key, string contentType, Dictionary<string, string> metadata) =>
+        throw new NotSupportedException();
+
+    public Task UploadData(FileProviderClientConfiguration providerClientConfiguration, string bucketName, Stream stream, string key, string contentType, Dictionary<string, string> metadata) =>
+        throw new NotSupportedException();
+
+    public Task<IList<string>> ListBuckets(string dataStore) => throw new NotSupportedException();
 }

@@ -107,11 +107,18 @@ public class MusicianController(
         if (fileset is null || fileset.OwnerId != user.Id || fileset.IsDeleted)
             return NotFound(new ApiResponseDefault(false, $"No fileset found with id='{filesetId}'"));
 
-        var content = await songReadAccess.OpenFileVersion(filesetId, fileVersionId, null);
+        var version = await songReadAccess.GetFileVersion(filesetId, fileVersionId, null);
+        if (version is null)
+            return NotFound(new ApiResponseDefault(false, $"No file version found with version id='{fileVersionId}'"));
+
+        if (this.IsNotModified(version))
+            return this.NotModified(version, immutable: true);
+
+        var content = await songReadAccess.OpenFileVersion(version);
         if (content is null)
             return NotFound(new ApiResponseDefault(false, $"No file version found with version id='{fileVersionId}'"));
 
-        return File(content.Stream, content.ContentType);
+        return this.FileVersionResult(content, immutable: true);
     }
 
     [HttpGet("file/{filesetId}/data")]
@@ -125,11 +132,21 @@ public class MusicianController(
         if (fileset is null || fileset.OwnerId != user.Id || fileset.IsDeleted)
             return NotFound(new ApiResponseDefault(false, $"No fileset found with id='{filesetId}'"));
 
-        var content = await songReadAccess.OpenFileVersion(filesetId, null, fileVersion);
+        var version = await songReadAccess.GetFileVersion(filesetId, null, fileVersion);
+        if (version is null)
+            return NotFound(new ApiResponseDefault(false, $"No file version found with version='{fileVersion}'"));
+
+        // No version in the URL means "latest", which changes on re-upload - revalidate rather than cache.
+        var immutable = fileVersion is not null;
+
+        if (this.IsNotModified(version))
+            return this.NotModified(version, immutable);
+
+        var content = await songReadAccess.OpenFileVersion(version);
         if (content is null)
             return NotFound(new ApiResponseDefault(false, $"No file version found with version='{fileVersion}'"));
 
-        return File(content.Stream, content.ContentType);
+        return this.FileVersionResult(content, immutable);
     }
 
     #endregion
