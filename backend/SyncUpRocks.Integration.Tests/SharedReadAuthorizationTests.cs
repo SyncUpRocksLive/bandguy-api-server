@@ -189,7 +189,10 @@ public sealed class SharedReadApiFactory : WebApplicationFactory<Program>
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IUserAccountService>();
-            services.AddSingleton<IUserAccountService, TestUserAccountService>();
+            services.RemoveAll<IEntitlementService>();
+            var accounts = new InMemoryAccounts();
+            services.AddSingleton<IUserAccountService>(new TestUserAccountService(accounts));
+            services.AddSingleton<IEntitlementService>(new TestEntitlementService(accounts));
             services.RemoveAll<IMusicianDataAccess>();
             services.AddSingleton<IMusicianDataAccess>(SongData);
             services.RemoveAll<IS3DataTransfer>();

@@ -17,6 +17,18 @@ public record MusicianSongComplete(
 
 public sealed record MusicianCurrentUsage(long Songs, long Sets, long Bands, decimal TotalDataMegabytes);
 
+/// <summary>Effective tier and limits for the calling account, so the client can show quota state without guessing.</summary>
+public sealed record MusicianPlan(string TierName, MusicianPlanLimits Limits);
+
+public sealed record MusicianPlanLimits(
+    int Setlists,
+    int Songs,
+    int ActiveJamSessions,
+    int ClientsPerJam,
+    int AudioTracksPerSong,
+    int AudioUploadMegabytes,
+    int AudioStoredMegabytes);
+
 public interface IMusicianDataAccess
 {
     /// <summary>

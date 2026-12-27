@@ -4,6 +4,7 @@ using System.Security.Claims;
 using System.Text;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
+using SyncUpRocks.Api.Security;
 
 namespace SyncUpRocks.Api.Services;
 
@@ -47,9 +48,9 @@ public sealed class JamTicketService(
 {
     public const string HeaderName = "X-Jam-Ticket";
 
-    private const string Issuer = "syncuprocks-api";
-    private const string Audience = "jam-shared-read";
-    private const int MinimumKeyBytes = 32;
+    private const string Issuer = ApiTokens.Issuer;
+    private const string Audience = ApiTokens.JamSharedReadAudience;
+    private const int MinimumKeyBytes = ApiTokens.MinimumKeyBytes;
     private const string SubjectClaim = "sub";
     private static readonly TimeSpan PruneInterval = TimeSpan.FromMinutes(1);
 

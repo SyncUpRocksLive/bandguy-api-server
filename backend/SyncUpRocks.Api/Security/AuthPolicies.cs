@@ -13,4 +13,10 @@ public static class AuthPolicies
 
     /// <summary>Keycloak realm role granted to accounts that own the Mixing Room.</summary>
     public const string MixingStationRole = "mixing-station";
+
+    /// <summary>
+    /// Operator tooling. Only the <see cref="TierAdminAuthenticationHandler"/> scheme satisfies it, so being signed in
+    /// as a user (cookie/OIDC) grants nothing here.
+    /// </summary>
+    public const string TierAdmin = "tier.admin";
 }

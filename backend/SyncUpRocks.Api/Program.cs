@@ -39,18 +39,11 @@ builder.Services
     .AddOptions<TierLimitsOptions>()
     .BindConfiguration(TierLimitsOptions.SectionName)
     .Validate(options =>
-        options.TryGetValue(TierLimitsOptions.DefaultTierName, out var basicLimits)
-        && basicLimits is not null
-        && options.Values.All(limits =>
-            limits is not null
-            && limits.Setlists > 0
-            && limits.Songs > 0
-            && limits.ActiveJamSessions > 0
-            && limits.ClientsPerJam > 0
-            && limits.AudioTracksPerSong > 0
-            && limits.AudioUploadMegabytes > 0
-            && limits.AudioStoredMegabytes > 0),
-        "TierLimits must define positive limits for Basic and every configured tier.")
+        options.Musician.TryGetValue(TierLimitsOptions.DefaultTierName, out var basicLimits)
+        && TierQuotaOptions.IsComplete(basicLimits)
+        && options.Musician.Values.All(TierQuotaOptions.IsComplete)
+        && options.Band.Values.All(TierQuotaOptions.IsComplete),
+        "TierLimits must define a complete Musician:Basic tier and complete limits for every configured tier.")
     .ValidateOnStart();
 
 builder.Services.AddSingleton<IAudioTranscoder, FfmpegAudioTranscoder>();
@@ -64,6 +57,7 @@ builder.Services.AddHostedService<AuthSessionPruner>();
 builder.Services.AddHostedService<JamChannelMaintenance>();
 
 builder.Services.AddSingleton<UserMappingCache>();
+builder.Services.AddSingleton<QuotaLimits>();
 builder.Services.AddSingleton<SongInformationCache>();
 builder.Services.AddSingleton<SetlistImporter>();
 
@@ -74,6 +68,11 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<JamTicketService>();
 builder.Services.AddScoped<SongReadAccess>();
 builder.Services.AddScoped<SongWriteAccess>();
+
+// Operator tooling shares the jam signing key but not the audience, so its tokens cannot be used for shared reads.
+builder.Services.AddOptions<TierAdminTokenOptions>()
+    .BindConfiguration(TierAdminTokenOptions.SectionName);
+builder.Services.AddSingleton<TierAdminTokenValidator>();
 
 builder.Services.AddDefaultAWSOptions(builder.Configuration.GetAWSOptions());
 builder.Services.AddAWSService<IAmazonS3>();

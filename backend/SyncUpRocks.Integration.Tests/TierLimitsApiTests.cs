@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data;
 using System.Net;
 using System.Net.Http.Json;
@@ -26,11 +27,13 @@ public sealed class TierLimitsApiTests(TierLimitsApiFactory factory) : IClassFix
     public async Task ConfiguredTierLimitsBindAndEnforceDifferentJamSessionCaps()
     {
         var limits = factory.Services.GetRequiredService<IOptionsMonitor<TierLimitsOptions>>().CurrentValue;
+        var basic = limits.Find(QuotaSubjectKind.Musician, "Basic");
 
-        Assert.Equal(5, limits.ForTier("Basic").Setlists);
-        Assert.Equal(15, limits.ForTier("Basic").Songs);
-        Assert.Equal(1, limits.ForTier("Basic").ActiveJamSessions);
-        Assert.Equal(5, limits.ForTier("Basic").ClientsPerJam);
+        Assert.NotNull(basic);
+        Assert.Equal(5, basic.Setlists);
+        Assert.Equal(15, basic.Songs);
+        Assert.Equal(1, basic.ActiveJamSessions);
+        Assert.Equal(5, basic.ClientsPerJam);
 
         using var client = factory.CreateClient();
         var basicUser = Guid.NewGuid();
@@ -63,8 +66,8 @@ public sealed class TierLimitsApiTests(TierLimitsApiFactory factory) : IClassFix
         using (var retakeBody = JsonDocument.Parse(await retake.Content.ReadAsStringAsync()))
         {
             var retakenChannel = retakeBody.RootElement.GetProperty("data");
-            Assert.Equal("Basic", retakenChannel.GetProperty("tierName").GetString());
-            Assert.Equal(5, retakenChannel.GetProperty("clientsPerJam").GetInt32());
+            Assert.Equal("Pro", retakenChannel.GetProperty("tierName").GetString());
+            Assert.Equal(10, retakenChannel.GetProperty("clientsPerJam").GetInt32());
             Assert.Equal("retaken-connection", retakenChannel.GetProperty("connectionIdentifier").GetString());
         }
 
@@ -92,12 +95,58 @@ public sealed class TierLimitsApiTests(TierLimitsApiFactory factory) : IClassFix
         Assert.Equal(0, usage.GetProperty("totalDataMegabytes").GetDecimal());
     }
 
-    private static async Task<HttpResponseMessage> CreateChannel(HttpClient client, Guid userId, string? tier, string name)
+    [Fact]
+    public async Task PlanEndpointReportsTheEntitlementTierAndItsLimits()
     {
+        using var client = factory.CreateClient();
+
+        using var basicPlan = await GetPlan(client, Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.OK, basicPlan.StatusCode);
+        using (var body = JsonDocument.Parse(await basicPlan.Content.ReadAsStringAsync()))
+        {
+            var plan = body.RootElement.GetProperty("data");
+            Assert.Equal("Basic", plan.GetProperty("tierName").GetString());
+            Assert.Equal(5, plan.GetProperty("limits").GetProperty("setlists").GetInt32());
+            Assert.Equal(15, plan.GetProperty("limits").GetProperty("songs").GetInt32());
+        }
+
+        var proUser = Guid.NewGuid();
+        factory.Accounts.SetTier(proUser, "Pro");
+        using var proPlan = await GetPlan(client, proUser);
+        using (var body = JsonDocument.Parse(await proPlan.Content.ReadAsStringAsync()))
+        {
+            var plan = body.RootElement.GetProperty("data");
+            Assert.Equal("Pro", plan.GetProperty("tierName").GetString());
+            Assert.Equal(10, plan.GetProperty("limits").GetProperty("setlists").GetInt32());
+        }
+
+        // An entitlement pointing at a tier the deployment does not configure must degrade, not fail.
+        var unknownTierUser = Guid.NewGuid();
+        factory.Accounts.SetTier(unknownTierUser, "Unobtainium");
+        using var fallbackPlan = await GetPlan(client, unknownTierUser);
+        Assert.Equal(HttpStatusCode.OK, fallbackPlan.StatusCode);
+        using (var body = JsonDocument.Parse(await fallbackPlan.Content.ReadAsStringAsync()))
+        {
+            var plan = body.RootElement.GetProperty("data");
+            Assert.Equal("Basic", plan.GetProperty("tierName").GetString());
+            Assert.Equal(5, plan.GetProperty("limits").GetProperty("setlists").GetInt32());
+        }
+    }
+
+    private static async Task<HttpResponseMessage> GetPlan(HttpClient client, Guid userId)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/musician/plan");
+        request.Headers.Add("X-Test-User", userId.ToString());
+        return await client.SendAsync(request);
+    }
+
+    private async Task<HttpResponseMessage> CreateChannel(HttpClient client, Guid userId, string? tier, string name)
+    {
+        if (tier is not null)
+            factory.Accounts.SetTier(userId, tier);
+
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/musician/jam/channel/create");
         request.Headers.Add("X-Test-User", userId.ToString());
-        if (tier is not null)
-            request.Headers.Add("X-Test-Tier", tier);
         request.Content = JsonContent.Create(new
         {
             connectionIdentifier = $"connection-{name}",
@@ -108,7 +157,7 @@ public sealed class TierLimitsApiTests(TierLimitsApiFactory factory) : IClassFix
         return await client.SendAsync(request);
     }
 
-    private static async Task<HttpResponseMessage> RetakeChannel(
+    private async Task<HttpResponseMessage> RetakeChannel(
         HttpClient client,
         Guid userId,
         string? tier,
@@ -116,12 +165,13 @@ public sealed class TierLimitsApiTests(TierLimitsApiFactory factory) : IClassFix
         string code,
         string connectionIdentifier)
     {
+        if (tier is not null)
+            factory.Accounts.SetTier(userId, tier);
+
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
             $"/api/musician/jam/channel/join/{identifier}/{code}/{connectionIdentifier}");
         request.Headers.Add("X-Test-User", userId.ToString());
-        if (tier is not null)
-            request.Headers.Add("X-Test-Tier", tier);
 
         return await client.SendAsync(request);
     }
@@ -129,26 +179,29 @@ public sealed class TierLimitsApiTests(TierLimitsApiFactory factory) : IClassFix
 
 public sealed class TierLimitsApiFactory : WebApplicationFactory<Program>
 {
+    /// <summary>Account ids and entitlement tiers the fakes hand to the API.</summary>
+    public InMemoryAccounts Accounts { get; } = new(distinctIdPerUser: true);
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.ConfigureAppConfiguration((_, configuration) =>
         {
             configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["TierLimits:Basic:Setlists"] = "5",
-                ["TierLimits:Basic:Songs"] = "15",
-                ["TierLimits:Basic:ActiveJamSessions"] = "1",
-                ["TierLimits:Basic:ClientsPerJam"] = "5",
-                ["TierLimits:Basic:AudioTracksPerSong"] = "1",
-                ["TierLimits:Basic:AudioUploadMegabytes"] = "25",
-                ["TierLimits:Basic:AudioStoredMegabytes"] = "6",
-                ["TierLimits:Pro:Setlists"] = "10",
-                ["TierLimits:Pro:Songs"] = "30",
-                ["TierLimits:Pro:ActiveJamSessions"] = "2",
-                ["TierLimits:Pro:ClientsPerJam"] = "10",
-                ["TierLimits:Pro:AudioTracksPerSong"] = "3",
-                ["TierLimits:Pro:AudioUploadMegabytes"] = "50",
-                ["TierLimits:Pro:AudioStoredMegabytes"] = "12",
+                ["TierLimits:Musician:Basic:Setlists"] = "5",
+                ["TierLimits:Musician:Basic:Songs"] = "15",
+                ["TierLimits:Musician:Basic:ActiveJamSessions"] = "1",
+                ["TierLimits:Musician:Basic:ClientsPerJam"] = "5",
+                ["TierLimits:Musician:Basic:AudioTracksPerSong"] = "1",
+                ["TierLimits:Musician:Basic:AudioUploadMegabytes"] = "25",
+                ["TierLimits:Musician:Basic:AudioStoredMegabytes"] = "6",
+                ["TierLimits:Musician:Pro:Setlists"] = "10",
+                ["TierLimits:Musician:Pro:Songs"] = "30",
+                ["TierLimits:Musician:Pro:ActiveJamSessions"] = "2",
+                ["TierLimits:Musician:Pro:ClientsPerJam"] = "10",
+                ["TierLimits:Musician:Pro:AudioTracksPerSong"] = "3",
+                ["TierLimits:Musician:Pro:AudioUploadMegabytes"] = "50",
+                ["TierLimits:Musician:Pro:AudioStoredMegabytes"] = "12",
                 ["Jam:StateBroadcastSeconds"] = "1"
             });
         });
@@ -156,7 +209,9 @@ public sealed class TierLimitsApiFactory : WebApplicationFactory<Program>
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IUserAccountService>();
-            services.AddSingleton<IUserAccountService, TestUserAccountService>();
+            services.AddSingleton<IUserAccountService>(new TestUserAccountService(Accounts));
+            services.RemoveAll<IEntitlementService>();
+            services.AddSingleton<IEntitlementService>(new TestEntitlementService(Accounts));
             services.RemoveAll<IMusicianDataAccess>();
             services.AddSingleton<IMusicianDataAccess, TestMusicianDataAccess>();
 
@@ -171,15 +226,54 @@ public sealed class TierLimitsApiFactory : WebApplicationFactory<Program>
     }
 }
 
-public sealed class TestUserAccountService : IUserAccountService
+/// <summary>
+/// Account ids and entitlement tiers behind the fakes. Entitlements are resolved from app.entitlements by subject id,
+/// so two users of one test can hold different tiers only if they map to different musician ids.
+/// </summary>
+public sealed class InMemoryAccounts(bool distinctIdPerUser = false)
+{
+    private readonly ConcurrentDictionary<Guid, long> _ids = new();
+    private readonly ConcurrentDictionary<long, string> _tiers = new();
+    private long _next = 41;
+
+    public long IdFor(Guid externalUuid) =>
+        distinctIdPerUser
+            ? _ids.GetOrAdd(externalUuid, _ => Interlocked.Increment(ref _next))
+            : 42;
+
+    public void SetTier(Guid externalUuid, string tier) => _tiers[IdFor(externalUuid)] = tier;
+
+    public string? TierFor(long musicianId) => _tiers.TryGetValue(musicianId, out var tier) ? tier : null;
+}
+
+public sealed class TestUserAccountService(InMemoryAccounts accounts) : IUserAccountService
 {
     public Task<UserAccount?> GetUserByExternalUuid(Guid uuid, CancellationToken cancellationToken) =>
-        Task.FromResult<UserAccount?>(new() { Id = 42, ExternalUuidId = uuid });
+        Task.FromResult<UserAccount?>(new() { Id = accounts.IdFor(uuid), ExternalUuidId = uuid });
 
     public Task SaveUser(UserAccount user, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task<UserAccount> GetOrCreateUserAsync(ClaimsPrincipal principal, CancellationToken cancellationToken) =>
         Task.FromResult(new UserAccount());
+}
+
+public sealed class TestEntitlementService(InMemoryAccounts accounts) : IEntitlementService
+{
+    public Task<string?> GetActiveTier(QuotaSubject subject, CancellationToken cancellationToken = default) =>
+        Task.FromResult(subject.IsBand ? null : accounts.TierFor(subject.Id));
+
+    // Tier tests only exercise the read path; the admin surface has its own fake (TierAdminApiTests).
+    public Task<EntitlementMusician?> ResolveMusician(string who, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task<IReadOnlyList<EntitlementRecord>> ListForMusician(long musicianId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task<EntitlementRecord> Grant(EntitlementGrant grant, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task<IReadOnlyList<EntitlementRecord>> Revoke(long musicianId, string? plan, string? changedBy, string? reason, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
 }
 
 public sealed class TestMusicianDataAccess : IMusicianDataAccess
@@ -229,10 +323,6 @@ public sealed class TestAuthenticationHandler(
         {
             new("sub", userId.ToString())
         };
-        var tier = Request.Headers["X-Test-Tier"].ToString();
-        if (!string.IsNullOrWhiteSpace(tier))
-            claims.Add(new Claim(TierLimitsOptions.TierClaimType, tier));
-
         var identity = new ClaimsIdentity(claims, Scheme.Name);
         var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name);
         return Task.FromResult(AuthenticateResult.Success(ticket));

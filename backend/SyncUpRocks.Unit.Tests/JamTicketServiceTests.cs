@@ -188,22 +188,6 @@ public sealed class JamTicketServiceTests
             }),
             timeProvider ?? TimeProvider.System,
             NullLogger<JamTicketService>.Instance);
-
-    private sealed class TestOptionsMonitor<T>(T value) : IOptionsMonitor<T>
-    {
-        public T CurrentValue { get; } = value;
-
-        public T Get(string? name) => CurrentValue;
-
-        public IDisposable OnChange(Action<T, string?> listener) => new NoopDisposable();
-
-        private sealed class NoopDisposable : IDisposable
-        {
-            public void Dispose()
-            {
-            }
-        }
-    }
 }
 
 /// <summary>Manually advanced clock; keeps the ticket tests free of real waits.</summary>

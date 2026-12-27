@@ -1,4 +1,5 @@
 ﻿using System.Net;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Authorization;
@@ -136,7 +137,11 @@ public static class StartupExtensions
                 };
             });
 
-        builder.Services.AddAuthentication().AddOpenIdConnect();
+        builder.Services.AddAuthentication()
+            .AddScheme<AuthenticationSchemeOptions, TierAdminAuthenticationHandler>(
+                TierAdminAuthenticationHandler.SchemeName,
+                _ => { })
+            .AddOpenIdConnect();
 
         builder.Services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
             .PostConfigure<ITicketStore>((options, ticketStore) =>
@@ -151,6 +156,11 @@ public static class StartupExtensions
                 .RequireAuthenticatedUser()
                 //.AddAuthenticationSchemes(CookieAuthenticationDefaults.AuthenticationScheme, "ForwardedScheme")
                 .Build();
+
+            // Operator tooling only: scheme-bound so a signed-in browser can never satisfy it.
+            options.AddPolicy(AuthPolicies.TierAdmin, policy => policy
+                .AddAuthenticationSchemes(TierAdminAuthenticationHandler.SchemeName)
+                .RequireAuthenticatedUser());
         });
 
         return builder;

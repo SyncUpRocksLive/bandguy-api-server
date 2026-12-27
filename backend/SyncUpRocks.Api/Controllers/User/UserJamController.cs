@@ -5,7 +5,6 @@ using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.Extensions.Options;
 using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
 using SyncUpRocks.Api.Caches;
@@ -26,7 +25,7 @@ namespace SyncUpRocks.Api.Controllers.User;
 public class UserJamController(
     ILogger<UserJamController> _logger,
     UserMappingCache _userMappingCache,
-    IOptionsMonitor<TierLimitsOptions> _tierLimits,
+    QuotaLimits _quotaLimits,
     JamTicketService _jamTickets) : ControllerBase
 {
     private const string ChannelClosingErrorCode = "CHANNEL_CLOSING";
@@ -264,6 +263,13 @@ public class UserJamController(
         return null;
     }
 
+    /// <summary>The quota subject for the calling account; null when the account row is missing.</summary>
+    private async Task<QuotaSubject?> CurrentSubject(Guid externalUserId, CancellationToken cancellationToken)
+    {
+        var account = await _userMappingCache.FindUserFromExternalGuid(externalUserId, cancellationToken);
+        return account is null ? null : QuotaSubject.Musician(account.Id);
+    }
+
     [HttpPost("message/send/{channelIdentifier}")]
     public async Task<ActionResult<ApiResponseDefault>> SendMessages(string channelIdentifier, [FromBody] MessageItemRequest data, CancellationToken token)
     {
@@ -385,7 +391,7 @@ public class UserJamController(
     );
 
     [HttpPost("channel/join/{channelIdentifier}/{code}/{connectionIdentifier}")]
-    public ActionResult<ApiResponseBase<JamChannelDetail>> JoinChannel([Required] string channelIdentifier, [Required] string code, [Required] string connectionIdentifier, string profileName = "")
+    public async Task<ActionResult<ApiResponseBase<JamChannelDetail>>> JoinChannel([Required] string channelIdentifier, [Required] string code, [Required] string connectionIdentifier, CancellationToken cancellationToken, string profileName = "")
     {
         var user = this.GetApiPrincipal();
 
@@ -419,8 +425,12 @@ public class UserJamController(
         // Owner account. Membership alone decides: if the current owner connection has no live SSE listener this join
         // takes ownership (host rejoin, or take-over after the host was lost); if it is still live the caller is
         // delegated and ownership stays put. Nothing is ever forced - host migration is cooperative (see #7).
-        var tierName = User.FindFirst(TierLimitsOptions.TierClaimType)?.Value;
-        var limits = _tierLimits.CurrentValue.ForTier(tierName);
+        var subject = await CurrentSubject(user.UserId, cancellationToken);
+        if (subject is null)
+            return Unauthorized(new ApiResponseBase<JamChannelDetail>(false, null, "Invalid User"));
+
+        var tierName = await _quotaLimits.GetTierName(subject.Value, cancellationToken);
+        var limits = await _quotaLimits.GetLimits(subject.Value, cancellationToken);
         JamChannelDetail view;
         var ownershipChanged = false;
 
@@ -429,7 +439,7 @@ public class UserJamController(
             if (channel.IsClosing)
                 return ChannelClosingResult();
 
-            channel.TierName = string.IsNullOrWhiteSpace(tierName) ? TierLimitsOptions.DefaultTierName : tierName;
+            channel.TierName = tierName;
             channel.ClientsPerJam = limits.ClientsPerJam;
             channel.MissingHostConnectionIdentifier = null;
             channel.HostMissingSinceUtc = null;
@@ -589,9 +599,16 @@ public class UserJamController(
     }
 
     [HttpPost("channel/create")]
-    public ActionResult<ApiResponseBase<JamChannelDetail>> CreateChannel([FromBody] JamChannelDetailCreate create)
+    public async Task<ActionResult<ApiResponseBase<JamChannelDetail>>> CreateChannel([FromBody] JamChannelDetailCreate create, CancellationToken cancellationToken)
     {
         var user = this.GetApiPrincipal();
+
+        var subject = await CurrentSubject(user.UserId, cancellationToken);
+        if (subject is null)
+            return Unauthorized(new ApiResponseBase<JamChannelDetail>(false, null, "Invalid User"));
+
+        var tierName = await _quotaLimits.GetTierName(subject.Value, cancellationToken);
+        var limits = await _quotaLimits.GetLimits(subject.Value, cancellationToken);
 
         var userChannels = getChannelsList(user.UserId);
         lock (userChannels)
@@ -603,8 +620,6 @@ public class UserJamController(
             if (existingChannel != null)
                 return BadRequest(new ApiResponseBase<JamChannelDetail>(false, null, "Channel Name Already Exists"));
 
-            var tierName = User.FindFirst(TierLimitsOptions.TierClaimType)?.Value;
-            var limits = _tierLimits.CurrentValue.ForTier(tierName);
             if (!limits.CanCreateJamSession(userChannels.Count(c => !c.IsClosing)))
             {
                 return Conflict(QuotaExceeded<JamChannelDetail>(
@@ -620,7 +635,7 @@ public class UserJamController(
                 Identifier = Guid.NewGuid().ToString(),
                 HostUser = user.UserId,
                 Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                TierName = string.IsNullOrWhiteSpace(tierName) ? TierLimitsOptions.DefaultTierName : tierName,
+                TierName = tierName,
                 ClientsPerJam = limits.ClientsPerJam
             };
 

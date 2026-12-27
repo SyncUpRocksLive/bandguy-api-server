@@ -22,25 +22,51 @@ public sealed class TierQuotaOptions
     public long AudioUploadBytes => AudioUploadMegabytes * 1024L * 1024L;
 
     public long AudioStoredBytes => AudioStoredMegabytes * 1024L * 1024L;
+
+    public static bool IsComplete(TierQuotaOptions? limits) =>
+        limits is not null
+        && limits.Setlists > 0
+        && limits.Songs > 0
+        && limits.ActiveJamSessions > 0
+        && limits.ClientsPerJam > 0
+        && limits.AudioTracksPerSong > 0
+        && limits.AudioUploadMegabytes > 0
+        && limits.AudioStoredMegabytes > 0;
 }
 
-public sealed class TierLimitsOptions : Dictionary<string, TierQuotaOptions>
+/// <summary>
+/// Limits per tier, split by quota subject because a musician and a band are never limited by each other's tier.
+/// </summary>
+public sealed class TierLimitsOptions
 {
     public const string SectionName = "TierLimits";
     public const string DefaultTierName = "Basic";
-    public const string TierClaimType = "tier";
 
-    public TierLimitsOptions() : base(StringComparer.OrdinalIgnoreCase)
+    /// <summary>Tier name -> limits charged to a single musician account.</summary>
+    public Dictionary<string, TierQuotaOptions> Musician { get; init; } = new();
+
+    /// <summary>Tier name -> limits charged to a band, independent of any member's account tier.</summary>
+    public Dictionary<string, TierQuotaOptions> Band { get; init; } = new();
+
+    public IReadOnlyDictionary<string, TierQuotaOptions> For(QuotaSubjectKind kind) =>
+        kind == QuotaSubjectKind.Band ? Band : Musician;
+
+    /// <summary>
+    /// Tier names are stored in app.entitlements, so they are matched case-insensitively. Returns null for an unknown
+    /// tier; the caller decides which default applies.
+    /// </summary>
+    public TierQuotaOptions? Find(QuotaSubjectKind kind, string? tierName)
     {
-    }
+        if (string.IsNullOrWhiteSpace(tierName))
+            return null;
 
-    public TierQuotaOptions ForTier(string? tierName)
-    {
-        var selectedTier = string.IsNullOrWhiteSpace(tierName) ? DefaultTierName : tierName;
+        foreach (var (name, limits) in For(kind))
+        {
+            if (string.Equals(name, tierName, StringComparison.OrdinalIgnoreCase))
+                return limits;
+        }
 
-        return TryGetValue(selectedTier, out var limits)
-            ? limits
-            : throw new InvalidOperationException($"No limits are configured for tier '{selectedTier}'.");
+        return null;
     }
 }
 

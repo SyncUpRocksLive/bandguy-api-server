@@ -1,7 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.Extensions.Options;
 using SyncUpRocks.Api.Caches;
 using SyncUpRocks.Api.Security;
 using SyncUpRocks.Api.Services;
@@ -22,7 +21,7 @@ public class MusicianController(
     IMusicianDataAccess musicianDataAccess,
     SongReadAccess songReadAccess,
     SongWriteAccess songWriteAccess,
-    IOptionsMonitor<TierLimitsOptions> tierLimits) : ControllerBase
+    QuotaLimits quotaLimits) : ControllerBase
 {
     [HttpGet]
     public ActionResult<ApiResponseBase<string>> Get()
@@ -39,6 +38,27 @@ public class MusicianController(
 
         var usage = await musicianDataAccess.GetCurrentUsage(user.Id, cancellationToken: cancellationToken);
         return Ok(new ApiResponseBase<MusicianCurrentUsage>(true, usage));
+    }
+
+    [HttpGet("plan")]
+    public async Task<ActionResult<ApiResponseBase<MusicianPlan>>> GetPlan(CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var subject = QuotaSubject.Musician(user.Id);
+        var tierName = await quotaLimits.GetTierName(subject, cancellationToken);
+        var limits = await quotaLimits.GetLimits(subject, cancellationToken);
+
+        return Ok(new ApiResponseBase<MusicianPlan>(true, new MusicianPlan(tierName, new MusicianPlanLimits(
+            limits.Setlists,
+            limits.Songs,
+            limits.ActiveJamSessions,
+            limits.ClientsPerJam,
+            limits.AudioTracksPerSong,
+            limits.AudioUploadMegabytes,
+            limits.AudioStoredMegabytes))));
     }
 
     #region reads
@@ -161,7 +181,7 @@ public class MusicianController(
         if (user is null)
             return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
 
-        var result = await songWriteAccess.SaveSetlist(user.Id, Limits(), setlistId, setlistName);
+        var result = await songWriteAccess.SaveSetlist(user.Id, await Limits(user, cancellationToken), setlistId, setlistName);
         return this.ToApiResponse(result);
     }
 
@@ -201,7 +221,7 @@ public class MusicianController(
         if (user is null)
             return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
 
-        var result = await songWriteAccess.SaveSong(user.Id, Limits(), song);
+        var result = await songWriteAccess.SaveSong(user.Id, await Limits(user, cancellationToken), song);
         return this.ToApiResponse(result);
     }
 
@@ -229,7 +249,7 @@ public class MusicianController(
         if (user is null)
             return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
 
-        var result = await songWriteAccess.CreateTrack(user.Id, Limits(), track);
+        var result = await songWriteAccess.CreateTrack(user.Id, await Limits(user, cancellationToken), track);
         return this.ToApiResponse(result);
     }
 
@@ -267,7 +287,7 @@ public class MusicianController(
         if (user is null)
             return Unauthorized(new ApiResponseDefault(false, "Invalid User"));
 
-        var result = await songWriteAccess.UploadTrackFile(user.Id, Limits(), songId, trackId, file, cancellationToken);
+        var result = await songWriteAccess.UploadTrackFile(user.Id, await Limits(user, cancellationToken), songId, trackId, file, cancellationToken);
         return this.ToApiResponse(result);
     }
 
@@ -283,7 +303,7 @@ public class MusicianController(
         if (user is null)
             return Unauthorized(new ApiResponseDefault(false, "Invalid User"));
 
-        var result = await songWriteAccess.ImportSetlist(user.Id, Limits(), file);
+        var result = await songWriteAccess.ImportSetlist(user.Id, await Limits(user, cancellationToken), file);
         if (result.Outcome != AccessOutcome.Ok)
             return this.ToApiResponse(result);
 
@@ -296,6 +316,6 @@ public class MusicianController(
         return await userMappingCache.FindUserFromExternalGuid(principal.UserId, cancellationToken);
     }
 
-    private TierQuotaOptions Limits() =>
-        tierLimits.CurrentValue.ForTier(User.FindFirst(TierLimitsOptions.TierClaimType)?.Value);
+    private Task<TierQuotaOptions> Limits(Data.Access.Account.UserAccount user, CancellationToken cancellationToken) =>
+        quotaLimits.GetLimits(QuotaSubject.Musician(user.Id), cancellationToken);
 }
