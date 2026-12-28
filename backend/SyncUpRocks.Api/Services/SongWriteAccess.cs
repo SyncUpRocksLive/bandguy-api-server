@@ -383,10 +383,8 @@ public class SongWriteAccess(
             if (!LyricSanitizer.TryValidate(sanitized.Text, out var lyricError))
                 return AccessResult<TrackItem>.BadRequest(lyricError);
 
-            var sanitizedBytes = LyricSanitizer.EncodeUtf8(sanitized.Text);
-            lyricBuffer.Write(sanitizedBytes);
-
-            return await StoreVersion(lyricBuffer, sanitizedBytes.Length, file.ContentType);
+            ReplaceWithSanitizedLyric(lyricBuffer, sanitized.Text);
+            return await StoreVersion(lyricBuffer, lyricBuffer.Length, file.ContentType);
         }
 
         return await StoreVersion(uploadStream, file.Length, file.ContentType);
@@ -525,6 +523,14 @@ public class SongWriteAccess(
     {
         var setlists = await musicianDataAccess.Setlist.GetSetLists(ownerId);
         return setlists.Any(s => s.Id == setlistId);
+    }
+
+    /// <summary>Replaces the uploaded lyric bytes with the sanitized bytes, never appending.</summary>
+    public static void ReplaceWithSanitizedLyric(MemoryStream buffer, string sanitizedText)
+    {
+        var sanitizedBytes = LyricSanitizer.EncodeUtf8(sanitizedText);
+        buffer.SetLength(0);
+        buffer.Write(sanitizedBytes);
     }
 
     private static bool IsLyricFormat(string? format)
