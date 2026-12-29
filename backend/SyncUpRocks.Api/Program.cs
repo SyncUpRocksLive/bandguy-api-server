@@ -13,7 +13,9 @@ using SyncUpRocks.Api.Services;
 using SyncUpRocks.Data.Access;
 using SyncUpRocks.Data.Access.Quotas;
 using SyncUpRocks.Data.Access.TypeHandlers;
+using SyncUpRocks.Data.Importers.Library.v1;
 using SyncUpRocks.Data.Importers.SetList.v1;
+using SyncUpRocks.Data.Transformers;
 using SyncUpRocks.Types;
 
 using System.Net;
@@ -60,6 +62,8 @@ builder.Services.AddSingleton<UserMappingCache>();
 builder.Services.AddSingleton<QuotaLimits>();
 builder.Services.AddSingleton<SongInformationCache>();
 builder.Services.AddSingleton<SetlistImporter>();
+builder.Services.AddSingleton<SongArchiveImporter>();
+builder.Services.AddSingleton<SongArchiveExporter>();
 
 // Jam shared reads: stateless, short-lived tickets plus the library access services.
 builder.Services.AddOptions<JamTicketOptions>()

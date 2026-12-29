@@ -15,6 +15,7 @@
 	<ItemGroup>
 		<ProjectReference Include="..\SyncUpRocks.Data.Access\SyncUpRocks.Data.Access.csproj" />
 		<ProjectReference Include="..\SyncUpRocks.Types\SyncUpRocks.Types.csproj" />
+		<ProjectReference Include="..\SyncUpRocks.Data.Transformers\SyncUpRocks.Data.Transformers.csproj" />
 	</ItemGroup>
 
 </Project>

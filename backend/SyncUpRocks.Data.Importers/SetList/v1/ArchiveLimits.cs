@@ -36,14 +36,23 @@ public static class ArchiveExtractor
 {
     private const int BufferSize = 81920;
 
-    public static bool TryExtract(string archivePath, string destination, out string? failure)
+    public static bool TryExtract(string archivePath, string destination, out string? failure) =>
+        TryExtract(archivePath, destination, ArchiveLimits.MaxEntries, ArchiveLimits.MaxBytesPerEntry, ArchiveLimits.MaxBytesTotal, out failure);
+
+    public static bool TryExtract(
+        string archivePath,
+        string destination,
+        int maxEntries,
+        long maxBytesPerEntry,
+        long maxBytesTotal,
+        out string? failure)
     {
         failure = null;
 
         using var archive = ZipFile.OpenRead(archivePath);
-        if (archive.Entries.Count > ArchiveLimits.MaxEntries)
+        if (archive.Entries.Count > maxEntries)
         {
-            failure = $"Archive has {archive.Entries.Count} entries; the limit is {ArchiveLimits.MaxEntries}";
+            failure = $"Archive has {archive.Entries.Count} entries; the limit is {maxEntries}";
             return false;
         }
 
@@ -83,15 +92,15 @@ public static class ArchiveExtractor
                 entryWritten += read;
                 totalWritten += read;
 
-                if (entryWritten > ArchiveLimits.MaxBytesPerEntry)
+                if (entryWritten > maxBytesPerEntry)
                 {
-                    failure = $"Archive entry '{entry.FullName}' exceeds {ArchiveLimits.MaxBytesPerEntry} bytes";
+                    failure = $"Archive entry '{entry.FullName}' exceeds {maxBytesPerEntry} bytes";
                     return false;
                 }
 
-                if (totalWritten > ArchiveLimits.MaxBytesTotal)
+                if (totalWritten > maxBytesTotal)
                 {
-                    failure = $"Archive expands beyond {ArchiveLimits.MaxBytesTotal} bytes";
+                    failure = $"Archive expands beyond {maxBytesTotal} bytes";
                     return false;
                 }
 

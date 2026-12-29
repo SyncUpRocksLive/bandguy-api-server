@@ -23,6 +23,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SyncUpRocks.Integration.Tes
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SyncUpRocks.Types", "SyncUpRocks.Types\SyncUpRocks.Types.csproj", "{AEBB2865-DE7D-4D3C-AE7B-47D6661E91AD}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SyncUpRocks.Data.Transformers", "SyncUpRocks.Data.Transformers\SyncUpRocks.Data.Transformers.csproj", "{BDB9E908-5C64-46D7-9620-DE003ACC338E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -53,6 +55,10 @@ Global
 		{AEBB2865-DE7D-4D3C-AE7B-47D6661E91AD}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{AEBB2865-DE7D-4D3C-AE7B-47D6661E91AD}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{AEBB2865-DE7D-4D3C-AE7B-47D6661E91AD}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BDB9E908-5C64-46D7-9620-DE003ACC338E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BDB9E908-5C64-46D7-9620-DE003ACC338E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BDB9E908-5C64-46D7-9620-DE003ACC338E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BDB9E908-5C64-46D7-9620-DE003ACC338E}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

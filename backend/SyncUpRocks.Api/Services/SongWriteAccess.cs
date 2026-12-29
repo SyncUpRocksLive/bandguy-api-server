@@ -3,7 +3,9 @@ using System.Text.Json;
 using SyncUpRocks.Data.Access.Musician.Interfaces;
 using SyncUpRocks.Data.Access.Quotas;
 using SyncUpRocks.Data.Access.S3;
+using SyncUpRocks.Data.Importers.Library.v1;
 using SyncUpRocks.Data.Importers.SetList.v1;
+using SyncUpRocks.Data.Transformers;
 using SyncUpRocks.Types;
 
 namespace SyncUpRocks.Api.Services;
@@ -18,7 +20,8 @@ public class SongWriteAccess(
     IS3DataTransfer dataTransfer,
     IS3ClientProvider s3ClientProvider,
     IAudioTranscoder audioTranscoder,
-    SetlistImporter setlistImporter)
+    SetlistImporter setlistImporter,
+    SongArchiveImporter songArchiveImporter)
 {
     private static readonly string[] SupportedContentTypes =
         ["application/text", "application/lrc", "text/plain", "application/octet-stream"];
@@ -472,27 +475,67 @@ public class SongWriteAccess(
 
     #endregion
 
-    public async Task<AccessResult<string>> ImportSetlist(long ownerId, TierQuotaOptions limits, IFormFile? file)
+    public async Task<AccessResult<string>> ImportSong(long ownerId, TierQuotaOptions limits, IFormFile? file, CancellationToken cancellationToken)
     {
-        if (file == null || file.Length == 0)
-            return AccessResult<string>.BadRequest("No file uploaded.");
+        var validation = ValidateImportArchive(file, LibraryImportKind.Song);
+        if (validation is not null)
+            return validation;
 
-        if (file.Length > 100 * 1024)
-            return AccessResult<string>.BadRequest("File exceeds 100KB limit.");
-
-        var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
-        if (extension != ".zip")
-            return AccessResult<string>.BadRequest("Only .zip files are allowed.");
-
-        // TODO: handle decompress as stream - all the way down.
         var tempFilePath = Path.GetTempFileName();
         try
         {
-            using (var uploadStream = file.OpenReadStream())
-            using (var fileStream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write))
+            await SaveUploadAsync(file!, tempFilePath, cancellationToken);
+
+            var result = await songArchiveImporter.ImportSongAsync(new LibraryImportRequest(
+                tempFilePath,
+                ownerId,
+                MaxSongs: limits.Songs,
+                AudioStoredBytes: limits.AudioStoredBytes,
+                CancellationToken: cancellationToken));
+
+            return result.Success
+                ? AccessResult<string>.Ok(result.ResourceName ?? "Song")
+                : AccessResult<string>.BadRequest($"Failed: {result.Failure}");
+        }
+        catch (QuotaExceededException ex)
+        {
+            return AccessResult<string>.Conflict(ex.Message, QuotaExceededException.ErrorCode);
+        }
+        finally
+        {
+            try { File.Delete(tempFilePath); } catch (IOException) { /* best effort */ }
+        }
+    }
+
+    public async Task<AccessResult<string>> ImportSetlist(long ownerId, TierQuotaOptions limits, IFormFile? file, CancellationToken cancellationToken)
+    {
+        var validation = ValidateImportArchive(file, LibraryImportKind.Setlist);
+        if (validation is not null)
+            return validation;
+
+        var tempFilePath = Path.GetTempFileName();
+        try
+        {
+            await SaveUploadAsync(file!, tempFilePath, cancellationToken);
+
+            if (SongArchiveImporter.HasManifest(tempFilePath))
             {
-                await uploadStream.CopyToAsync(fileStream);
+                var result = await songArchiveImporter.ImportSetlistAsync(new LibraryImportRequest(
+                    tempFilePath,
+                    ownerId,
+                    MaxSetlists: limits.Setlists,
+                    MaxSongs: limits.Songs,
+                    AudioStoredBytes: limits.AudioStoredBytes,
+                    CancellationToken: cancellationToken));
+
+                return result.Success
+                    ? AccessResult<string>.Ok(result.ResourceName ?? "Setlist")
+                    : AccessResult<string>.BadRequest($"Failed: {result.Failure}");
             }
+
+            // Legacy v1 setlist archives are lyric-only and stay within their original 100 KB budget.
+            if (file!.Length > 100 * 1024)
+                return AccessResult<string>.BadRequest("File exceeds 100KB limit.");
 
             var request = new ImportRequest(
                 tempFilePath,
@@ -503,11 +546,11 @@ public class SongWriteAccess(
                 limits.Setlists,
                 limits.Songs);
 
-            var result = await setlistImporter.TryLoadAsync(request);
-            if (result.success)
+            var legacyResult = await setlistImporter.TryLoadAsync(request);
+            if (legacyResult.success)
                 return AccessResult<string>.Ok("Playlist imported successfully");
 
-            return AccessResult<string>.BadRequest($"Failed: {result.failure}");
+            return AccessResult<string>.BadRequest($"Failed: {legacyResult.failure}");
         }
         catch (QuotaExceededException ex)
         {
@@ -517,6 +560,28 @@ public class SongWriteAccess(
         {
             try { File.Delete(tempFilePath); } catch (IOException) { /* best effort */ }
         }
+    }
+
+    private static AccessResult<string>? ValidateImportArchive(IFormFile? file, LibraryImportKind kind)
+    {
+        if (file == null || file.Length == 0)
+            return AccessResult<string>.BadRequest("No file uploaded.");
+
+        var maxBytes = LibraryArchiveLimits.MaxRawBytes(kind);
+        if (file.Length > maxBytes)
+            return AccessResult<string>.BadRequest($"File exceeds {maxBytes / (1024 * 1024)} MB limit.");
+
+        if (Path.GetExtension(file.FileName).ToLowerInvariant() != ".zip")
+            return AccessResult<string>.BadRequest("Only .zip files are allowed.");
+
+        return null;
+    }
+
+    private static async Task SaveUploadAsync(IFormFile file, string destination, CancellationToken cancellationToken)
+    {
+        await using var uploadStream = file.OpenReadStream();
+        await using var fileStream = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+        await uploadStream.CopyToAsync(fileStream, cancellationToken);
     }
 
     private async Task<bool> OwnsSetlist(long ownerId, long setlistId)

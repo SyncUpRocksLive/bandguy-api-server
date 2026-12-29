@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
-namespace SyncUpRocks.Api.Services;
+namespace SyncUpRocks.Data.Transformers;
 
 /// <summary>Limits for a stored audio track - a song-length backing or click track, not a full album.</summary>
 public static class AudioLimits

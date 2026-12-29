@@ -7,6 +7,7 @@ COPY ["SyncUpRocks.Api/SyncUpRocks.Api.csproj", "SyncUpRocks.Api/"]
 COPY ["SyncUpRocks.Data.Access/SyncUpRocks.Data.Access.csproj", "SyncUpRocks.Data.Access/"]
 COPY ["SyncUpRocks.Types/SyncUpRocks.Types.csproj", "SyncUpRocks.Types/"]
 COPY ["SyncUpRocks.Data.Importers/SyncUpRocks.Data.Importers.csproj", "SyncUpRocks.Data.Importers/"]
+COPY ["SyncUpRocks.Data.Transformers/SyncUpRocks.Data.Transformers.csproj", "SyncUpRocks.Data.Transformers/"]
 
 RUN dotnet restore "SyncUpRocks.Api/SyncUpRocks.Api.csproj"
 

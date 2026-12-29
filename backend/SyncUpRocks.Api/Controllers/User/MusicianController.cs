@@ -6,6 +6,7 @@ using SyncUpRocks.Api.Security;
 using SyncUpRocks.Api.Services;
 using SyncUpRocks.Data.Access.Musician.Interfaces;
 using SyncUpRocks.Data.Access.Quotas;
+using SyncUpRocks.Data.Importers.Library.v1;
 
 namespace SyncUpRocks.Api.Controllers.User;
 
@@ -21,6 +22,7 @@ public class MusicianController(
     IMusicianDataAccess musicianDataAccess,
     SongReadAccess songReadAccess,
     SongWriteAccess songWriteAccess,
+    SongArchiveExporter songArchiveExporter,
     QuotaLimits quotaLimits) : ControllerBase
 {
     [HttpGet]
@@ -114,6 +116,50 @@ public class MusicianController(
             return NotFound(new ApiResponseDefault(false, $"No song found with id='{songId}'"));
 
         return Ok(new ApiResponseBase<SongItem>(true, song));
+    }
+
+    [HttpGet("songs/{songId}/export")]
+    public async Task<IActionResult> ExportSong(long songId, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var result = await songArchiveExporter.ExportSongAsync(user.Id, songId, cancellationToken);
+        return ToArchiveFile(result);
+    }
+
+    [HttpGet("sets/{setlistId}/export")]
+    public async Task<IActionResult> ExportSetlist(long setlistId, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var result = await songArchiveExporter.ExportSetlistAsync(user.Id, setlistId, cancellationToken);
+        return ToArchiveFile(result);
+    }
+
+    private IActionResult ToArchiveFile(LibraryExportResult result)
+    {
+        if (result.Status == LibraryExportStatus.NotFound)
+            return NotFound(new ApiResponseDefault(false, result.Failure ?? "Not found."));
+
+        if (result.Status == LibraryExportStatus.Forbidden)
+            return Forbid();
+
+        if (result.Status != LibraryExportStatus.Ok || result.FilePath is null)
+            return BadRequest(new ApiResponseDefault(false, result.Failure ?? "Unable to build export."));
+
+        var stream = new FileStream(
+            result.FilePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            81920,
+            FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+
+        return File(stream, "application/zip", result.FileName ?? "library.zip");
     }
 
     [HttpGet("file/{filesetId}/{fileVersionId}/data")]
@@ -293,17 +339,36 @@ public class MusicianController(
 
     #endregion
 
+    [HttpPost("songs/import")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    [EnableRateLimiting("upload_limit")]
+    [RequestSizeLimit(15 * 1024 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 15 * 1024 * 1024)]
+    public async Task<IActionResult> ImportSong([FromForm] IFormFile file, CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return Unauthorized(new ApiResponseDefault(false, "Invalid User"));
+
+        var result = await songWriteAccess.ImportSong(user.Id, await Limits(user, cancellationToken), file, cancellationToken);
+        if (result.Outcome != AccessOutcome.Ok)
+            return this.ToApiResponse(result);
+
+        return Ok(new { message = result.Value });
+    }
+
     [HttpPost("sets/import")]
     [Authorize(Policy = AuthPolicies.EditSongs)]
     [EnableRateLimiting("upload_limit")]
-    [RequestSizeLimit(100 * 1024)]
+    [RequestSizeLimit(50 * 1024 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 50 * 1024 * 1024)]
     public async Task<IActionResult> ImportSetlist([FromForm] IFormFile file, CancellationToken cancellationToken)
     {
         var user = await CurrentUser(cancellationToken);
         if (user is null)
             return Unauthorized(new ApiResponseDefault(false, "Invalid User"));
 
-        var result = await songWriteAccess.ImportSetlist(user.Id, await Limits(user, cancellationToken), file);
+        var result = await songWriteAccess.ImportSetlist(user.Id, await Limits(user, cancellationToken), file, cancellationToken);
         if (result.Outcome != AccessOutcome.Ok)
             return this.ToApiResponse(result);
 

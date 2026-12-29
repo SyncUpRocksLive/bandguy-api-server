@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using SyncUpRocks.Api.Services;
+using SyncUpRocks.Data.Transformers;
 
 namespace SyncUpRocks.Unit.Tests;
 
