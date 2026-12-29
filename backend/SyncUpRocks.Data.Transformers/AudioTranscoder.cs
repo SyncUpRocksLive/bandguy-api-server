@@ -11,9 +11,13 @@ public static class AudioLimits
     /// <summary>Hard transport bound - the furthest any request may go before the tier limits are applied.</summary>
     public const long MaxUploadBytes = 30 * 1024 * 1024;
 
+    /// <summary>Global encoded-output ceiling. Tier total-storage limits are enforced separately.</summary>
+    public const long MaxStoredBytes = 30 * 1024 * 1024;
+
     public const int MaxDurationSeconds = 600;
     public const int OpusBitrateKbps = 96;
     public const int MinOpusBitrateKbps = 48;
+    public const int MaxOpusBitrateKbps = 160;
     public const string StoredContentType = "audio/webm";
 }
 
@@ -80,7 +84,7 @@ public sealed class AudioTranscodeResult : IDisposable
 public interface IAudioTranscoder
 {
     /// <param name="maxStoredBytes">Encoded output ceiling; the bitrate is lowered to fit when the input is long.</param>
-    Task<AudioTranscodeResult> ToOpusWebmAsync(Stream input, long maxStoredBytes, CancellationToken token);
+    Task<AudioTranscodeResult> ToOpusWebmAsync(Stream input, int targetBitrateKbps, long maxStoredBytes, CancellationToken token);
 }
 
 public sealed class FfmpegAudioTranscoder(
@@ -93,7 +97,7 @@ public sealed class FfmpegAudioTranscoder(
     private readonly string _ffmpeg = configuration["Audio:FfmpegPath"] ?? "ffmpeg";
     private readonly string _ffprobe = configuration["Audio:FfprobePath"] ?? "ffprobe";
 
-    public async Task<AudioTranscodeResult> ToOpusWebmAsync(Stream input, long maxStoredBytes, CancellationToken token)
+    public async Task<AudioTranscodeResult> ToOpusWebmAsync(Stream input, int targetBitrateKbps, long maxStoredBytes, CancellationToken token)
     {
         var workDirectory = Path.Combine(Path.GetTempPath(), $"audio-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workDirectory);
@@ -126,7 +130,7 @@ public sealed class FfmpegAudioTranscoder(
             if (durationSeconds > AudioLimits.MaxDurationSeconds)
                 return Fail(workDirectory, $"Audio is longer than {AudioLimits.MaxDurationSeconds / 60} minutes.");
 
-            var bitrateKbps = SelectBitrateKbps(durationSeconds, maxStoredBytes);
+            var bitrateKbps = SelectBitrateKbps(durationSeconds, targetBitrateKbps, maxStoredBytes);
             var encode = await RunAsync(
                 _ffmpeg,
                 [
@@ -177,19 +181,24 @@ public sealed class FfmpegAudioTranscoder(
         return AudioTranscodeResult.Fail(error);
     }
 
-    /// <summary>Long tracks get a lower bitrate so the stored file stays inside the caller's ceiling.</summary>
-    private static int SelectBitrateKbps(double durationSeconds, long maxStoredBytes)
+    /// <summary>Uses the tier's target bitrate, lowering it only when the stored ceiling requires it.</summary>
+    private static int SelectBitrateKbps(double durationSeconds, int targetBitrateKbps, long maxStoredBytes)
     {
+        var target = Math.Clamp(
+            targetBitrateKbps,
+            AudioLimits.MinOpusBitrateKbps,
+            AudioLimits.MaxOpusBitrateKbps);
+
         if (durationSeconds <= 0 || maxStoredBytes <= 0)
-            return AudioLimits.OpusBitrateKbps;
+            return target;
 
         // ~8% margin for container overhead, so the result lands under the cap rather than just over it.
         var fittingKbps = (int)(maxStoredBytes * 8.0 / durationSeconds / 1000.0 * 0.92);
 
         return Math.Clamp(
-            Math.Min(AudioLimits.OpusBitrateKbps, fittingKbps),
+            Math.Min(target, fittingKbps),
             AudioLimits.MinOpusBitrateKbps,
-            AudioLimits.OpusBitrateKbps);
+            target);
     }
 
     private static async Task<bool> HasSupportedMagicAsync(string path, CancellationToken token)

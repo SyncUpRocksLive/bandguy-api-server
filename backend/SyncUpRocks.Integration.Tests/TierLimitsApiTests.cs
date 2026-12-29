@@ -92,7 +92,7 @@ public sealed class TierLimitsApiTests(TierLimitsApiFactory factory) : IClassFix
         Assert.Equal(12, usage.GetProperty("songs").GetInt64());
         Assert.Equal(3, usage.GetProperty("sets").GetInt64());
         Assert.Equal(0, usage.GetProperty("bands").GetInt64());
-        Assert.Equal(0, usage.GetProperty("totalDataMegabytes").GetDecimal());
+        Assert.Equal(0, usage.GetProperty("totalDataBytes").GetInt64());
     }
 
     [Fact]
@@ -108,6 +108,9 @@ public sealed class TierLimitsApiTests(TierLimitsApiFactory factory) : IClassFix
             Assert.Equal("Basic", plan.GetProperty("tierName").GetString());
             Assert.Equal(5, plan.GetProperty("limits").GetProperty("setlists").GetInt32());
             Assert.Equal(15, plan.GetProperty("limits").GetProperty("songs").GetInt32());
+            Assert.Equal(64, plan.GetProperty("limits").GetProperty("audioBitrateKbps").GetInt32());
+            Assert.Equal(30, plan.GetProperty("limits").GetProperty("storageMegabytes").GetInt32());
+            Assert.Equal(0, plan.GetProperty("usage").GetProperty("totalDataBytes").GetInt64());
         }
 
         var proUser = Guid.NewGuid();
@@ -118,6 +121,7 @@ public sealed class TierLimitsApiTests(TierLimitsApiFactory factory) : IClassFix
             var plan = body.RootElement.GetProperty("data");
             Assert.Equal("Pro", plan.GetProperty("tierName").GetString());
             Assert.Equal(10, plan.GetProperty("limits").GetProperty("setlists").GetInt32());
+            Assert.Equal(128, plan.GetProperty("limits").GetProperty("audioBitrateKbps").GetInt32());
         }
 
         // An entitlement pointing at a tier the deployment does not configure must degrade, not fail.
@@ -194,14 +198,16 @@ public sealed class TierLimitsApiFactory : WebApplicationFactory<Program>
                 ["TierLimits:Musician:Basic:ClientsPerJam"] = "5",
                 ["TierLimits:Musician:Basic:AudioTracksPerSong"] = "1",
                 ["TierLimits:Musician:Basic:AudioUploadMegabytes"] = "25",
-                ["TierLimits:Musician:Basic:AudioStoredMegabytes"] = "6",
+                ["TierLimits:Musician:Basic:AudioBitrateKbps"] = "64",
+                ["TierLimits:Musician:Basic:StorageMegabytes"] = "30",
                 ["TierLimits:Musician:Pro:Setlists"] = "10",
                 ["TierLimits:Musician:Pro:Songs"] = "30",
                 ["TierLimits:Musician:Pro:ActiveJamSessions"] = "2",
                 ["TierLimits:Musician:Pro:ClientsPerJam"] = "10",
                 ["TierLimits:Musician:Pro:AudioTracksPerSong"] = "3",
                 ["TierLimits:Musician:Pro:AudioUploadMegabytes"] = "50",
-                ["TierLimits:Musician:Pro:AudioStoredMegabytes"] = "12",
+                ["TierLimits:Musician:Pro:AudioBitrateKbps"] = "128",
+                ["TierLimits:Musician:Pro:StorageMegabytes"] = "250",
                 ["Jam:StateBroadcastSeconds"] = "1"
             });
         });

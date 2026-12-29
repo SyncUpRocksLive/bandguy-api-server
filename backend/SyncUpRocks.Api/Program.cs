@@ -42,10 +42,10 @@ builder.Services
     .BindConfiguration(TierLimitsOptions.SectionName)
     .Validate(options =>
         options.Musician.TryGetValue(TierLimitsOptions.DefaultTierName, out var basicLimits)
-        && TierQuotaOptions.IsComplete(basicLimits)
-        && options.Musician.Values.All(TierQuotaOptions.IsComplete)
-        && options.Band.Values.All(TierQuotaOptions.IsComplete),
-        "TierLimits must define a complete Musician:Basic tier and complete limits for every configured tier.")
+        && HasValidLimits(basicLimits)
+        && options.Musician.Values.All(HasValidLimits)
+        && options.Band.Values.All(HasValidLimits),
+        $"TierLimits must define a complete Musician:{TierLimitsOptions.DefaultTierName} tier and valid limits for every configured tier. AudioBitrateKbps must be between {AudioLimits.MinOpusBitrateKbps} and {AudioLimits.MaxOpusBitrateKbps}.")
     .ValidateOnStart();
 
 builder.Services.AddSingleton<IAudioTranscoder, FfmpegAudioTranscoder>();
@@ -261,5 +261,10 @@ app.MapHealthChecks("/health-detail", new Microsoft.AspNetCore.Diagnostics.Healt
 });
 
 app.Run();
+
+static bool HasValidLimits(TierQuotaOptions? limits) =>
+    TierQuotaOptions.IsComplete(limits)
+    && limits!.AudioBitrateKbps >= AudioLimits.MinOpusBitrateKbps
+    && limits.AudioBitrateKbps <= AudioLimits.MaxOpusBitrateKbps;
 
 public partial class Program { }

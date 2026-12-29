@@ -90,6 +90,7 @@ public sealed class TierAdminApiTests(TierAdminApiFactory factory) : IClassFixtu
             var plan = body.RootElement.GetProperty("data");
             Assert.Equal("Silver", plan.GetProperty("tierName").GetString());
             Assert.Equal(25, plan.GetProperty("limits").GetProperty("setlists").GetInt32());
+            Assert.Equal(96, plan.GetProperty("limits").GetProperty("audioBitrateKbps").GetInt32());
         }
 
         using var revoke = await Admin(client, HttpMethod.Delete, "/api/admin/tiers/pjcast?plan=comp_silver", null);
@@ -186,14 +187,16 @@ public sealed class TierAdminApiFactory : WebApplicationFactory<Program>
                 ["TierLimits:Musician:Basic:ClientsPerJam"] = "5",
                 ["TierLimits:Musician:Basic:AudioTracksPerSong"] = "1",
                 ["TierLimits:Musician:Basic:AudioUploadMegabytes"] = "25",
-                ["TierLimits:Musician:Basic:AudioStoredMegabytes"] = "6",
+                ["TierLimits:Musician:Basic:AudioBitrateKbps"] = "64",
+                ["TierLimits:Musician:Basic:StorageMegabytes"] = "30",
                 ["TierLimits:Musician:Silver:Setlists"] = "25",
                 ["TierLimits:Musician:Silver:Songs"] = "100",
                 ["TierLimits:Musician:Silver:ActiveJamSessions"] = "2",
                 ["TierLimits:Musician:Silver:ClientsPerJam"] = "10",
                 ["TierLimits:Musician:Silver:AudioTracksPerSong"] = "3",
                 ["TierLimits:Musician:Silver:AudioUploadMegabytes"] = "30",
-                ["TierLimits:Musician:Silver:AudioStoredMegabytes"] = "24"
+                ["TierLimits:Musician:Silver:AudioBitrateKbps"] = "96",
+                ["TierLimits:Musician:Silver:StorageMegabytes"] = "250"
             });
         });
 

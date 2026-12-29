@@ -46,7 +46,31 @@ public class MusicianDataAccess(
                 (SELECT COUNT(*) FROM musician.songs WHERE musician_id = @OwnerId AND in_trash = FALSE) AS Songs,
                 (SELECT COUNT(*) FROM musician.setlists WHERE musician_id = @OwnerId) AS Sets,
                 0::BIGINT AS Bands,
-                0::NUMERIC AS TotalDataMegabytes;
+                COALESCE((
+                    -- Only the current version of each active fileset counts. Deleted/trash content and
+                    -- older versions are excluded: they are pruned without any retention promise and the
+                    -- user has no control over those bytes.
+                    SELECT SUM(latest.file_size_bytes)
+                    FROM musician.filesets fs
+                    INNER JOIN (
+                        SELECT DISTINCT ON (fv.fileset_id) fv.fileset_id, fv.file_size_bytes
+                        FROM musician.file_versions fv
+                        WHERE fv.fileset_id IN (
+                            SELECT id FROM musician.filesets
+                            WHERE musician_id = @OwnerId AND is_deleted = FALSE
+                        )
+                        ORDER BY fv.fileset_id, fv.version_number DESC
+                    ) latest ON latest.fileset_id = fs.id
+                    INNER JOIN (
+                        SELECT DISTINCT st.fileset_id
+                        FROM musician.songs_tracks st
+                        INNER JOIN musician.songs s ON s.id = st.song_id
+                        WHERE st.fileset_id IS NOT NULL AND s.in_trash = FALSE
+                    ) active_tracks ON active_tracks.fileset_id = fs.id
+                    WHERE fs.musician_id = @OwnerId
+                        AND fs.is_deleted = FALSE
+                        AND latest.file_size_bytes IS NOT NULL
+                ), 0)::BIGINT AS TotalDataBytes;
         ";
 
         var command = new CommandDefinition(

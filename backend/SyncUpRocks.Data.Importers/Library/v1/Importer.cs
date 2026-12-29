@@ -103,7 +103,7 @@ public class SongArchiveImporter(
             await PrepareFilesAsync(
                 manifest,
                 tempFolder,
-                request.AudioStoredBytes ?? AudioLimits.MaxUploadBytes,
+                request.AudioBitrateKbps ?? AudioLimits.OpusBitrateKbps,
                 request.CancellationToken);
 
             var provider = await GetFileProviderAsync();
@@ -188,14 +188,17 @@ public class SongArchiveImporter(
                 if (!string.IsNullOrWhiteSpace(track.File) && !LibraryArchiveLimits.IsSafeRelativePath(track.File))
                     throw new InvalidOperationException($"Song '{song.Name}' track '{track.Name}' has an unsafe file path.");
 
-                _ = ReadConfiguration(track.Configuration, $"Song '{song.Name}' track '{track.Name}'");
+                _ = ReadConfiguration(
+                    track.Configuration,
+                    $"Song '{song.Name}' track '{track.Name}'",
+                    ConfigurationLimits.MaxTrackConfigurationBytes);
             }
 
-            _ = ReadConfiguration(song.Configuration, $"Song '{song.Name}'");
+            _ = ReadConfiguration(song.Configuration, $"Song '{song.Name}'", ConfigurationLimits.MaxSongConfigurationBytes);
         }
     }
 
-    private async Task PrepareFilesAsync(LibraryArchiveManifestDocument manifest, string tempFolder, long maxAudioBytes, CancellationToken cancellationToken)
+    private async Task PrepareFilesAsync(LibraryArchiveManifestDocument manifest, string tempFolder, int targetBitrateKbps, CancellationToken cancellationToken)
     {
         foreach (var song in manifest.Songs)
         {
@@ -220,7 +223,7 @@ public class SongArchiveImporter(
                     await SanitizeLyricAsync(track, path, cancellationToken);
 
                 if (IsAudioFormat(track.Format))
-                    await NormalizeAudioAsync(track, path, maxAudioBytes, cancellationToken);
+                    await NormalizeAudioAsync(track, path, targetBitrateKbps, cancellationToken);
 
                 fileInfo.Refresh();
                 track.FileInfo = fileInfo;
@@ -256,19 +259,16 @@ public class SongArchiveImporter(
         }
     }
 
-    private async Task NormalizeAudioAsync(LibraryArchiveTrack track, string path, long maxStoredBytes, CancellationToken cancellationToken)
+    private async Task NormalizeAudioAsync(LibraryArchiveTrack track, string path, int targetBitrateKbps, CancellationToken cancellationToken)
     {
         AudioTranscodeResult transcode;
         await using (var input = File.OpenRead(path))
-            transcode = await audioTranscoder.ToOpusWebmAsync(input, maxStoredBytes, cancellationToken);
+            transcode = await audioTranscoder.ToOpusWebmAsync(input, targetBitrateKbps, AudioLimits.MaxStoredBytes, cancellationToken);
 
         using (transcode)
         {
             if (!transcode.Success || transcode.FilePath is null)
                 throw new InvalidOperationException($"Invalid audio track '{track.Name}': {transcode.Error}");
-
-            if (transcode.Length > maxStoredBytes)
-                throw new InvalidOperationException($"Audio track '{track.Name}' exceeds the stored audio limit.");
 
             await using var source = transcode.OpenRead();
             await using var target = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.Asynchronous);
@@ -302,6 +302,12 @@ public class SongArchiveImporter(
             if (kind == LibraryImportKind.Setlist && request.MaxSetlists is int maxSetlists && usage.Sets >= maxSetlists)
                 throw new QuotaExceededException($"Your tier allows up to {maxSetlists} setlists. Delete a setlist before importing another.");
 
+            var incomingBytes = manifest.Songs.SelectMany(song => song.Tracks).Sum(track => track.FileInfo?.Length ?? 0);
+            if (request.StorageBytes is long maxStorageBytes
+                && (incomingBytes > maxStorageBytes || usage.TotalDataBytes > maxStorageBytes - incomingBytes))
+                throw new QuotaExceededException(
+                    $"Your tier allows up to {maxStorageBytes / (1024 * 1024)} MB of stored data. Delete content or upgrade before importing more.");
+
             var existingNames = new HashSet<string>(existingSongs.Select(song => song.Name), StringComparer.OrdinalIgnoreCase);
 
             SetlistDefinition? setlist = null;
@@ -332,7 +338,10 @@ public class SongArchiveImporter(
                     CreatedAt = DateTimeOffset.UtcNow,
                     DurationMilliseconds = archiveSong.DurationMilliseconds,
                     InTrash = false,
-                    Configuration = ReadConfiguration(archiveSong.Configuration, $"Song '{archiveSong.Name}'")
+                    Configuration = ReadConfiguration(
+                        archiveSong.Configuration,
+                        $"Song '{archiveSong.Name}'",
+                        ConfigurationLimits.MaxSongConfigurationBytes)
                 };
                 await songAccess.SaveSong(song, connection, transaction);
 
@@ -373,7 +382,10 @@ public class SongArchiveImporter(
                             SongId = song.Id!.Value,
                             VersionNumber = 1,
                             Name = archiveTrack.Name,
-                            Configuration = ReadConfiguration(archiveTrack.Configuration, $"Song '{archiveSong.Name}' track '{archiveTrack.Name}'")
+                            Configuration = ReadConfiguration(
+                                archiveTrack.Configuration,
+                                $"Song '{archiveSong.Name}' track '{archiveTrack.Name}'",
+                                ConfigurationLimits.MaxTrackConfigurationBytes)
                         };
                     }
                     else
@@ -385,7 +397,10 @@ public class SongArchiveImporter(
                             Format = archiveTrack.Format,
                             SongId = song.Id!.Value,
                             Name = archiveTrack.Name,
-                            Configuration = ReadConfiguration(archiveTrack.Configuration, $"Song '{archiveSong.Name}' track '{archiveTrack.Name}'")
+                            Configuration = ReadConfiguration(
+                                archiveTrack.Configuration,
+                                $"Song '{archiveSong.Name}' track '{archiveTrack.Name}'",
+                                ConfigurationLimits.MaxTrackConfigurationBytes)
                         };
                     }
 
@@ -503,7 +518,7 @@ public class SongArchiveImporter(
     private static bool IsAudioFormat(string? format) =>
         string.Equals(format, "AUDIO", StringComparison.OrdinalIgnoreCase);
 
-    private static Dictionary<string, object?>? ReadConfiguration(JsonElement? element, string context)
+    private static Dictionary<string, object?>? ReadConfiguration(JsonElement? element, string context, int maxBytes)
     {
         if (element is null || element.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
             return null;
@@ -511,7 +526,11 @@ public class SongArchiveImporter(
         if (element.Value.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException($"{context} configuration must be an object.");
 
-        return JsonSerializer.Deserialize<Dictionary<string, object?>>(element.Value.GetRawText());
+        var raw = element.Value.GetRawText();
+        if (Encoding.UTF8.GetByteCount(raw) > maxBytes)
+            throw new InvalidOperationException($"{context} configuration is too large (max {maxBytes / 1024} KB).");
+
+        return JsonSerializer.Deserialize<Dictionary<string, object?>>(raw);
     }
 
     private static string UniqueName(string name, HashSet<string> existingNames)

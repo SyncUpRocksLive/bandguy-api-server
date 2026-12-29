@@ -52,6 +52,7 @@ public class MusicianController(
         var subject = QuotaSubject.Musician(user.Id);
         var tierName = await quotaLimits.GetTierName(subject, cancellationToken);
         var limits = await quotaLimits.GetLimits(subject, cancellationToken);
+        var usage = await musicianDataAccess.GetCurrentUsage(user.Id, cancellationToken: cancellationToken);
 
         return Ok(new ApiResponseBase<MusicianPlan>(true, new MusicianPlan(tierName, new MusicianPlanLimits(
             limits.Setlists,
@@ -60,7 +61,8 @@ public class MusicianController(
             limits.ClientsPerJam,
             limits.AudioTracksPerSong,
             limits.AudioUploadMegabytes,
-            limits.AudioStoredMegabytes))));
+            limits.AudioBitrateKbps,
+            limits.StorageMegabytes), usage)));
     }
 
     #region reads

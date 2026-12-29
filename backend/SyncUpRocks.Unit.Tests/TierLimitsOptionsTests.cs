@@ -41,8 +41,8 @@ public class TierLimitsOptionsTests
     {
         Musician = new()
         {
-            ["Basic"] = new TierQuotaOptions { Setlists = 5, Songs = 15, ActiveJamSessions = 1, ClientsPerJam = 5, AudioTracksPerSong = 1, AudioUploadMegabytes = 25, AudioStoredMegabytes = 6 },
-            ["Silver"] = new TierQuotaOptions { Setlists = 25, Songs = 100, ActiveJamSessions = 2, ClientsPerJam = 8, AudioTracksPerSong = 3, AudioUploadMegabytes = 30, AudioStoredMegabytes = 24 }
+            ["Basic"] = new TierQuotaOptions { Setlists = 5, Songs = 15, ActiveJamSessions = 1, ClientsPerJam = 5, AudioTracksPerSong = 1, AudioUploadMegabytes = 25, AudioBitrateKbps = 64, StorageMegabytes = 30 },
+            ["Silver"] = new TierQuotaOptions { Setlists = 25, Songs = 100, ActiveJamSessions = 2, ClientsPerJam = 8, AudioTracksPerSong = 3, AudioUploadMegabytes = 30, AudioBitrateKbps = 96, StorageMegabytes = 250 }
         }
     };
 
@@ -82,9 +82,19 @@ public class TierLimitsOptionsTests
         Assert.True(TierQuotaOptions.IsComplete(CreateLimits().Musician["Silver"]));
 
         var partial = CreateLimits().Musician["Silver"];
-        partial.AudioStoredMegabytes = 0;
+        partial.AudioUploadMegabytes = 0;
 
         Assert.False(TierQuotaOptions.IsComplete(partial));
         Assert.False(TierQuotaOptions.IsComplete(null));
+    }
+
+    [Theory]
+    [InlineData(0, 30 * 1024 * 1024, true)]
+    [InlineData(29 * 1024 * 1024, 1 * 1024 * 1024, true)]
+    [InlineData(29 * 1024 * 1024 + 1, 1 * 1024 * 1024, false)]
+    [InlineData(0, 30 * 1024 * 1024 + 1, false)]
+    public void StorageLimitAccountsForCurrentAndAdditionalBytes(long currentBytes, long additionalBytes, bool expected)
+    {
+        Assert.Equal(expected, CreateLimits().Musician["Basic"].CanStore(currentBytes, additionalBytes));
     }
 }

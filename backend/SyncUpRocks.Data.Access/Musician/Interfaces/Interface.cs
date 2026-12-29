@@ -15,10 +15,10 @@ public record MusicianSongComplete(
     FilesetDefinition[] Filesets,
     FileVersionDefinition[] LatestFileVersions);
 
-public sealed record MusicianCurrentUsage(long Songs, long Sets, long Bands, decimal TotalDataMegabytes);
+public sealed record MusicianCurrentUsage(long Songs, long Sets, long Bands, long TotalDataBytes);
 
 /// <summary>Effective tier and limits for the calling account, so the client can show quota state without guessing.</summary>
-public sealed record MusicianPlan(string TierName, MusicianPlanLimits Limits);
+public sealed record MusicianPlan(string TierName, MusicianPlanLimits Limits, MusicianCurrentUsage Usage);
 
 public sealed record MusicianPlanLimits(
     int Setlists,
@@ -27,7 +27,8 @@ public sealed record MusicianPlanLimits(
     int ClientsPerJam,
     int AudioTracksPerSong,
     int AudioUploadMegabytes,
-    int AudioStoredMegabytes);
+    int AudioBitrateKbps,
+    int StorageMegabytes);
 
 public interface IMusicianDataAccess
 {

@@ -63,7 +63,7 @@ public sealed class ServerInfoApiFactory : WebApplicationFactory<Program>
                 ["TierLimits:Basic:ClientsPerJam"] = "5",
                 ["TierLimits:Basic:AudioTracksPerSong"] = "1",
                 ["TierLimits:Basic:AudioUploadMegabytes"] = "25",
-                ["TierLimits:Basic:AudioStoredMegabytes"] = "6"
+                ["TierLimits:Basic:AudioBitrateKbps"] = "64"
             });
         });
 

@@ -38,7 +38,7 @@ public class AudioTranscoderTests
         var transcoder = CreateTranscoder();
 
         await using var input = new MemoryStream("<html><script>alert(1)</script></html>"u8.ToArray());
-        var result = await transcoder.ToOpusWebmAsync(input, StoredBytes, CancellationToken.None);
+        var result = await transcoder.ToOpusWebmAsync(input, TargetKbps, StoredBytes, CancellationToken.None);
 
         Assert.False(result.Success);
         Assert.Contains("mp3, ogg and webm", result.Error);
@@ -52,7 +52,7 @@ public class AudioTranscoderTests
         // OggS magic, then garbage: passes the cheap header check and has to be rejected by ffprobe.
         var bytes = "OggS"u8.ToArray().Concat(new byte[256]).ToArray();
         await using var input = new MemoryStream(bytes);
-        var result = await transcoder.ToOpusWebmAsync(input, StoredBytes, CancellationToken.None);
+        var result = await transcoder.ToOpusWebmAsync(input, TargetKbps, StoredBytes, CancellationToken.None);
 
         Assert.False(result.Success);
     }
@@ -68,7 +68,7 @@ public class AudioTranscoderTests
         {
             var transcoder = CreateTranscoder();
             await using var input = File.OpenRead(source);
-            using var result = await transcoder.ToOpusWebmAsync(input, StoredBytes, CancellationToken.None);
+            using var result = await transcoder.ToOpusWebmAsync(input, TargetKbps, StoredBytes, CancellationToken.None);
 
             Assert.True(result.Success, result.Error);
             Assert.True(result.Length > 0);
@@ -100,7 +100,7 @@ public class AudioTranscoderTests
         {
             var transcoder = CreateTranscoder();
             await using var input = File.OpenRead(source);
-            using var result = await transcoder.ToOpusWebmAsync(input, StoredBytes, CancellationToken.None);
+            using var result = await transcoder.ToOpusWebmAsync(input, TargetKbps, StoredBytes, CancellationToken.None);
 
             Assert.True(result.Success, result.Error);
             Assert.Equal(0x1A, ReadHeader(result, 1)[0]);
@@ -122,7 +122,7 @@ public class AudioTranscoderTests
         {
             var transcoder = CreateTranscoder();
             await using var input = File.OpenRead(source);
-            var result = await transcoder.ToOpusWebmAsync(input, StoredBytes, CancellationToken.None);
+            var result = await transcoder.ToOpusWebmAsync(input, TargetKbps, StoredBytes, CancellationToken.None);
 
             Assert.True(result.Success, result.Error);
             Assert.True(result.Length > 0);
@@ -144,7 +144,7 @@ public class AudioTranscoderTests
         {
             var transcoder = CreateTranscoder();
             await using var input = File.OpenRead(source);
-            var result = await transcoder.ToOpusWebmAsync(input, StoredBytes, CancellationToken.None);
+            var result = await transcoder.ToOpusWebmAsync(input, TargetKbps, StoredBytes, CancellationToken.None);
 
             Assert.False(result.Success);
             Assert.Contains("longer than", result.Error);
@@ -155,7 +155,8 @@ public class AudioTranscoderTests
         }
     }
 
-    private const long StoredBytes = 6 * 1024 * 1024;
+    private const int TargetKbps = AudioLimits.OpusBitrateKbps;
+    private const long StoredBytes = 30 * 1024 * 1024;
 
     /// <summary>
     /// Optional sanity check against a real, locally owned recording: set AUDIO_SAMPLE to its path. Nothing is
@@ -170,7 +171,7 @@ public class AudioTranscoderTests
 
         var transcoder = CreateTranscoder();
         await using var input = File.OpenRead(path);
-        using var result = await transcoder.ToOpusWebmAsync(input, StoredBytes, CancellationToken.None);
+        using var result = await transcoder.ToOpusWebmAsync(input, TargetKbps, StoredBytes, CancellationToken.None);
 
         Assert.True(result.Success, result.Error);
         Assert.True(result.Length <= StoredBytes);
@@ -188,7 +189,7 @@ public class AudioTranscoderTests
         {
             var transcoder = CreateTranscoder();
             await using var input = File.OpenRead(source);
-            using var result = await transcoder.ToOpusWebmAsync(input, 512 * 1024, CancellationToken.None);
+            using var result = await transcoder.ToOpusWebmAsync(input, TargetKbps, 512 * 1024, CancellationToken.None);
 
             Assert.True(result.Success, result.Error);
             Assert.True(result.Length <= 512 * 1024, $"encoded {result.Length} bytes");
@@ -210,7 +211,7 @@ public class AudioTranscoderTests
         {
             var transcoder = CreateTranscoder();
             await using var input = File.OpenRead(source);
-            var result = await transcoder.ToOpusWebmAsync(input, StoredBytes, CancellationToken.None);
+            var result = await transcoder.ToOpusWebmAsync(input, TargetKbps, StoredBytes, CancellationToken.None);
 
             Assert.True(result.Success, result.Error);
 

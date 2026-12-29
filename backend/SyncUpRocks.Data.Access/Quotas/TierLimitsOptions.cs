@@ -8,7 +8,8 @@ public sealed class TierQuotaOptions
     public int ClientsPerJam { get; set; }
     public int AudioTracksPerSong { get; set; }
     public int AudioUploadMegabytes { get; set; }
-    public int AudioStoredMegabytes { get; set; }
+    public int AudioBitrateKbps { get; set; }
+    public int StorageMegabytes { get; set; }
 
     public bool CanCreateSetlist(long currentCount) => currentCount >= 0 && currentCount < Setlists;
 
@@ -21,7 +22,13 @@ public sealed class TierQuotaOptions
 
     public long AudioUploadBytes => AudioUploadMegabytes * 1024L * 1024L;
 
-    public long AudioStoredBytes => AudioStoredMegabytes * 1024L * 1024L;
+    public long StorageBytes => StorageMegabytes * 1024L * 1024L;
+
+    public bool CanStore(long currentBytes, long additionalBytes) =>
+        currentBytes >= 0
+        && additionalBytes >= 0
+        && additionalBytes <= StorageBytes
+        && currentBytes <= StorageBytes - additionalBytes;
 
     public static bool IsComplete(TierQuotaOptions? limits) =>
         limits is not null
@@ -31,7 +38,8 @@ public sealed class TierQuotaOptions
         && limits.ClientsPerJam > 0
         && limits.AudioTracksPerSong > 0
         && limits.AudioUploadMegabytes > 0
-        && limits.AudioStoredMegabytes > 0;
+        && limits.AudioBitrateKbps > 0
+        && limits.StorageMegabytes > 0;
 }
 
 /// <summary>

@@ -86,7 +86,8 @@ public record ImportRequest(
     bool CreateCopyOnDuplicate,
     CancellationToken? CancellationToken,
     int? MaxSetlists = null,
-    int? MaxSongs = null
+    int? MaxSongs = null,
+    long? StorageBytes = null
 );
 
 /// <summary>
@@ -374,6 +375,12 @@ public class SetlistImporter(
 
             if (request.MaxSongs is int maxSongs && usage.Songs + setlist.Songs.Length > maxSongs)
                 throw new QuotaExceededException($"Your tier allows up to {maxSongs} songs in your library. Remove songs from this import or delete existing songs.");
+
+            var incomingBytes = setlist.Songs.SelectMany(song => song.Tracks).Sum(track => track.FileInfo.Length);
+            if (request.StorageBytes is long maxStorageBytes
+                && (incomingBytes > maxStorageBytes || usage.TotalDataBytes > maxStorageBytes - incomingBytes))
+                throw new QuotaExceededException(
+                    $"Your tier allows up to {maxStorageBytes / (1024 * 1024)} MB of stored data. Delete content or upgrade before importing more.");
 
             List<Track> filesToUpload = [];
 

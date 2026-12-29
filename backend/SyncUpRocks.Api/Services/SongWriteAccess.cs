@@ -131,6 +131,14 @@ public class SongWriteAccess(
 
     public async Task<AccessResult<SongSaveRequest>> SaveSong(long ownerId, TierQuotaOptions limits, SongSaveRequest song)
     {
+        if (!TryParseConfiguration(
+                song.Configuration,
+                ConfigurationLimits.MaxSongConfigurationBytes,
+                "Song",
+                out var configuration,
+                out var configurationError))
+            return AccessResult<SongSaveRequest>.BadRequest(configurationError!);
+
         if (song.Id is long existingSongId)
         {
             var existingSong = await musicianDataAccess.Song.GetSong(existingSongId);
@@ -145,7 +153,7 @@ public class SongWriteAccess(
             DurationMilliseconds = song.DurationMilliseconds,
             CreatedAt = DateTimeOffset.UtcNow,
             OwnerId = ownerId,
-            Configuration = ParseConfiguration(song.Configuration)
+            Configuration = configuration
         };
 
         if (song.Id is null)
@@ -198,6 +206,14 @@ public class SongWriteAccess(
 
     public async Task<AccessResult<TrackCreateResponse>> CreateTrack(long ownerId, TierQuotaOptions limits, TrackCreateRequest track)
     {
+        if (!TryParseConfiguration(
+                track.Configuration,
+                ConfigurationLimits.MaxTrackConfigurationBytes,
+                "Track",
+                out var configuration,
+                out var configurationError))
+            return AccessResult<TrackCreateResponse>.BadRequest(configurationError!);
+
         var song = await musicianDataAccess.Song.GetSong(track.SongId);
         if (song == null || song.InTrash)
             return AccessResult<TrackCreateResponse>.BadRequest("Invalid Song!");
@@ -222,7 +238,7 @@ public class SongWriteAccess(
             Type = track.Type,
             Format = track.Format,
             CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(track.CreatedAtMsUtc),
-            Configuration = ParseConfiguration(track.Configuration)
+            Configuration = configuration
         };
 
         await musicianDataAccess.Song.SaveSongTrack(newDto);
@@ -232,6 +248,14 @@ public class SongWriteAccess(
 
     public async Task<AccessResult<TrackItem>> SaveTrack(long ownerId, long songId, long trackId, TrackUpdateRequest track)
     {
+        if (!TryParseConfiguration(
+                track.Configuration,
+                ConfigurationLimits.MaxTrackConfigurationBytes,
+                "Track",
+                out var configuration,
+                out var configurationError))
+            return AccessResult<TrackItem>.BadRequest(configurationError!);
+
         var (song, existingTrack) = await musicianDataAccess.Song.GetSongAndTrack(songId, trackId);
         if (song == null || song.InTrash)
             return AccessResult<TrackItem>.NotFound($"No song found with id='{songId}'");
@@ -245,7 +269,7 @@ public class SongWriteAccess(
         existingTrack.Name = track.Name;
         existingTrack.Type = track.Type;
         existingTrack.Format = track.Format;
-        existingTrack.Configuration = ParseConfiguration(track.Configuration);
+        existingTrack.Configuration = configuration;
 
         await musicianDataAccess.Song.SaveSongTrack(existingTrack);
 
@@ -348,14 +372,9 @@ public class SongWriteAccess(
 
             // The transcode owns a temp directory and the read stream points into it: both are disposed on the way
             // out, so the encoded audio is never buffered in memory.
-            using var transcode = await audioTranscoder.ToOpusWebmAsync(uploadStream, limits.AudioStoredBytes, cancellationToken);
+            using var transcode = await audioTranscoder.ToOpusWebmAsync(uploadStream, limits.AudioBitrateKbps, AudioLimits.MaxStoredBytes, cancellationToken);
             if (!transcode.Success)
                 return AccessResult<TrackItem>.BadRequest(transcode.Error ?? "The audio could not be processed.");
-
-            if (transcode.Length > limits.AudioStoredBytes)
-                return AccessResult<TrackItem>.Conflict(
-                    $"Your tier allows {limits.AudioStoredMegabytes} MB of stored audio per track.",
-                    QuotaExceededException.ErrorCode);
 
             using var transcoded = transcode.OpenRead();
             return await StoreVersion(transcoded, transcode.Length, AudioLimits.StoredContentType);
@@ -409,6 +428,29 @@ public class SongWriteAccess(
             var (connection, transaction) = await musicianDataAccess.CreateTransactionConnection();
             try
             {
+                await musicianDataAccess.AcquireAccountQuotaLock(ownerId, connection, transaction);
+                var usage = await musicianDataAccess.GetCurrentUsage(ownerId, connection, transaction);
+
+                // Replacing a file does not double-count the version it supersedes.
+                var replacedBytes = 0L;
+                if (track.FileSetId is long filesetId)
+                {
+                    var latest = (await musicianDataAccess.Fileset.GetFileVersions(
+                        filesetId,
+                        onlyLatest: true,
+                        connection,
+                        transaction)).FirstOrDefault();
+                    replacedBytes = latest?.FileSizeBytes ?? 0;
+                }
+
+                if (!limits.CanStore(Math.Max(0, usage.TotalDataBytes - replacedBytes), length))
+                {
+                    transaction.Rollback();
+                    return AccessResult<TrackItem>.Conflict(
+                        $"Your tier allows up to {limits.StorageMegabytes} MB of stored data. Delete content or upgrade before uploading more.",
+                        QuotaExceededException.ErrorCode);
+                }
+
                 if (track.FileSetId == null)
                 {
                     logger.LogInformation("Song={SongId} Track={TrackId} had no fileset. Creating now", songId, trackId);
@@ -490,7 +532,8 @@ public class SongWriteAccess(
                 tempFilePath,
                 ownerId,
                 MaxSongs: limits.Songs,
-                AudioStoredBytes: limits.AudioStoredBytes,
+                AudioBitrateKbps: limits.AudioBitrateKbps,
+                StorageBytes: limits.StorageBytes,
                 CancellationToken: cancellationToken));
 
             return result.Success
@@ -525,7 +568,8 @@ public class SongWriteAccess(
                     ownerId,
                     MaxSetlists: limits.Setlists,
                     MaxSongs: limits.Songs,
-                    AudioStoredBytes: limits.AudioStoredBytes,
+                    AudioBitrateKbps: limits.AudioBitrateKbps,
+                    StorageBytes: limits.StorageBytes,
                     CancellationToken: cancellationToken));
 
                 return result.Success
@@ -544,7 +588,8 @@ public class SongWriteAccess(
                 true,
                 default,
                 limits.Setlists,
-                limits.Songs);
+                limits.Songs,
+                limits.StorageBytes);
 
             var legacyResult = await setlistImporter.TryLoadAsync(request);
             if (legacyResult.success)
@@ -604,8 +649,34 @@ public class SongWriteAccess(
     private static bool IsAudioFormat(string? format)
         => string.Equals(format, "AUDIO", StringComparison.OrdinalIgnoreCase);
 
-    private static Dictionary<string, object?>? ParseConfiguration(string? configuration) =>
-        !string.IsNullOrWhiteSpace(configuration)
-            ? JsonSerializer.Deserialize<Dictionary<string, object?>>(configuration)
-            : null;
+    private static bool TryParseConfiguration(
+        string? configuration,
+        int maxBytes,
+        string subject,
+        out Dictionary<string, object?>? parsed,
+        out string? error)
+    {
+        parsed = null;
+        error = null;
+
+        if (string.IsNullOrWhiteSpace(configuration))
+            return true;
+
+        if (!ConfigurationLimits.IsWithinLimit(configuration, maxBytes))
+        {
+            error = ConfigurationLimits.TooLargeMessage(subject, maxBytes);
+            return false;
+        }
+
+        try
+        {
+            parsed = JsonSerializer.Deserialize<Dictionary<string, object?>>(configuration);
+            return true;
+        }
+        catch (JsonException)
+        {
+            error = $"{subject} configuration must be valid JSON.";
+            return false;
+        }
+    }
 }

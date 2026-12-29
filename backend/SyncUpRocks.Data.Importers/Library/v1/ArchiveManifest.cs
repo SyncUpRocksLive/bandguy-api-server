@@ -121,7 +121,8 @@ public sealed record LibraryImportRequest(
     long ResourceOwnerId,
     int? MaxSetlists = null,
     int? MaxSongs = null,
-    long? AudioStoredBytes = null,
+    int? AudioBitrateKbps = null,
+    long? StorageBytes = null,
     CancellationToken CancellationToken = default);
 
 public enum LibraryImportKind
