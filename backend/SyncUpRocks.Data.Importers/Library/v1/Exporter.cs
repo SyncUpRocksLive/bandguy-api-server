@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using SyncUpRocks.Data.Access.Musician.Interfaces;
 using SyncUpRocks.Data.Access.S3;
+using SyncUpRocks.Data.Importers.DrumTab.v1;
 
 namespace SyncUpRocks.Data.Importers.Library.v1;
 
@@ -181,6 +182,7 @@ public class SongArchiveExporter(
         if (normalizedFormat == "lyric") return ".lrc";
         if (normalizedFormat is "text" or "tab") return ".txt";
         if (normalizedFormat is "markercue" or "metronome") return ".json";
+        if (normalizedFormat == "drumtab") return DrumPatternFormat.FileExtension;
 
         var normalizedType = (contentType ?? "").ToLowerInvariant();
         if (normalizedType.Contains("json")) return ".json";

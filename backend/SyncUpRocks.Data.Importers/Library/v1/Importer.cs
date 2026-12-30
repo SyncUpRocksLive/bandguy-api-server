@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using SyncUpRocks.Data.Access.Musician.Interfaces;
 using SyncUpRocks.Data.Access.Quotas;
 using SyncUpRocks.Data.Access.S3;
+using SyncUpRocks.Data.Importers.DrumTab.v1;
 using SyncUpRocks.Data.Importers.SetList.v1;
 using SyncUpRocks.Data.Transformers;
 using SyncUpRocks.Types;
@@ -36,7 +37,8 @@ public class SongArchiveImporter(
         "audio/ogg",
         "application/ogg",
         "audio/webm",
-        "video/webm"
+        "video/webm",
+        DrumPatternFormat.ContentType
     };
 
     public static bool HasManifest(string archivePath)
@@ -224,6 +226,13 @@ public class SongArchiveImporter(
 
                 if (IsAudioFormat(track.Format))
                     await NormalizeAudioAsync(track, path, targetBitrateKbps, cancellationToken);
+
+                if (IsDrumTabFormat(track.Format))
+                {
+                    var drumBytes = await File.ReadAllBytesAsync(path, cancellationToken);
+                    if (!DrumPatternValidator.TryValidate(drumBytes, out var drumError))
+                        throw new InvalidOperationException($"Invalid drum-tab track '{track.Name}': {drumError}");
+                }
 
                 fileInfo.Refresh();
                 track.FileInfo = fileInfo;
@@ -509,6 +518,7 @@ public class SongArchiveImporter(
         "lyric" => "application/text",
         "text" or "tab" => "text/plain",
         "markercue" or "metronome" => "application/json",
+        "drumtab" => DrumPatternFormat.ContentType,
         _ => "application/octet-stream"
     };
 
@@ -517,6 +527,9 @@ public class SongArchiveImporter(
 
     private static bool IsAudioFormat(string? format) =>
         string.Equals(format, "AUDIO", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsDrumTabFormat(string? format) =>
+        string.Equals(format, "DRUMTAB", StringComparison.OrdinalIgnoreCase);
 
     private static Dictionary<string, object?>? ReadConfiguration(JsonElement? element, string context, int maxBytes)
     {

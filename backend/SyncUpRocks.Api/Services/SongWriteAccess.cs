@@ -3,6 +3,7 @@ using System.Text.Json;
 using SyncUpRocks.Data.Access.Musician.Interfaces;
 using SyncUpRocks.Data.Access.Quotas;
 using SyncUpRocks.Data.Access.S3;
+using SyncUpRocks.Data.Importers.DrumTab.v1;
 using SyncUpRocks.Data.Importers.Library.v1;
 using SyncUpRocks.Data.Importers.SetList.v1;
 using SyncUpRocks.Data.Transformers;
@@ -28,6 +29,9 @@ public class SongWriteAccess(
 
     private static readonly string[] SupportedAudioContentTypes =
         ["audio/mpeg", "audio/mp3", "audio/ogg", "application/ogg", "audio/webm", "video/webm", "application/octet-stream"];
+
+    private static readonly string[] SupportedDrumContentTypes =
+        [DrumPatternFormat.ContentType, "application/octet-stream"];
 
     #region setlists
 
@@ -355,11 +359,23 @@ public class SongWriteAccess(
             return AccessResult<TrackItem>.Forbidden("Invalid Owner");
 
         var isAudio = IsAudioFormat(track.Format);
-        if (!isAudio && file.Length > LyricSanitizer.MaxBytes)
+        var isDrumTab = IsDrumTabFormat(track.Format);
+        if (isDrumTab)
+        {
+            if (file.Length > DrumPatternFormat.MaxBytes)
+                return AccessResult<TrackItem>.BadRequest("Drum pattern exceeds the 1 MB limit.");
+        }
+        else if (!isAudio && file.Length > LyricSanitizer.MaxBytes)
+        {
             return AccessResult<TrackItem>.BadRequest("File exceeds limit.");
+        }
 
-        var contentType = file.ContentType.ToLowerInvariant();
-        var supportedContentTypes = isAudio ? SupportedAudioContentTypes : SupportedContentTypes;
+        var contentType = (file.ContentType ?? string.Empty).ToLowerInvariant();
+        var supportedContentTypes = isAudio
+            ? SupportedAudioContentTypes
+            : isDrumTab
+                ? SupportedDrumContentTypes
+                : SupportedContentTypes;
         if (!supportedContentTypes.Contains(contentType))
             return AccessResult<TrackItem>.BadRequest("Unsupported Content Type");
 
@@ -378,6 +394,19 @@ public class SongWriteAccess(
 
             using var transcoded = transcode.OpenRead();
             return await StoreVersion(transcoded, transcode.Length, AudioLimits.StoredContentType);
+        }
+
+        if (isDrumTab)
+        {
+            using var drumBuffer = new MemoryStream();
+            await uploadStream.CopyToAsync(drumBuffer);
+            var drumBytes = drumBuffer.ToArray();
+
+            if (!DrumPatternValidator.TryValidate(drumBytes, out var drumError))
+                return AccessResult<TrackItem>.BadRequest(drumError ?? "The drum pattern is not valid.");
+
+            drumBuffer.Position = 0;
+            return await StoreVersion(drumBuffer, drumBuffer.Length, DrumPatternFormat.ContentType);
         }
 
         if (IsLyricFormat(track.Format))
@@ -648,6 +677,9 @@ public class SongWriteAccess(
 
     private static bool IsAudioFormat(string? format)
         => string.Equals(format, "AUDIO", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsDrumTabFormat(string? format)
+        => string.Equals(format, "DRUMTAB", StringComparison.OrdinalIgnoreCase);
 
     private static bool TryParseConfiguration(
         string? configuration,
