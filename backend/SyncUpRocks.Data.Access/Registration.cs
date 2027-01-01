@@ -7,6 +7,8 @@ using SyncUpRocks.Data.Access.Musician.Interfaces;
 using SyncUpRocks.Data.Access.S3;
 using SyncUpRocks.Types;
 
+using SyncUpRocks.Data.Access.News;
+
 namespace SyncUpRocks.Data.Access;
 public static class Registration
 {
@@ -18,6 +20,7 @@ public static class Registration
         serviceCollection.AddSingleton<IMusicianDataAccess, MusicianDataAccess>();
         serviceCollection.AddSingleton<IUserAccountService, UserAccountService>();
         serviceCollection.AddSingleton<IEntitlementService, EntitlementService>();
+        serviceCollection.AddSingleton<INewsAccess, NewsAccess>();
         serviceCollection.AddSingleton<IS3DataTransfer, S3DataTransfer>();
         serviceCollection.AddSingleton<IS3ClientProvider, S3ClientProvider>();
 

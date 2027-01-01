@@ -17,6 +17,11 @@ public class SongDefinition
     public Dictionary<string, object?>? Configuration { get; set; }
     // ReadOnly Property
     public int SetOrder { get; set; }
+    /// <summary>
+    /// Cached current-version bytes of every active fileset on the song's tracks. Maintained by the writer paths
+    /// (see <c>SongSnapshot</c>), not by callers; <c>null</c> means never computed, i.e. no stored files.
+    /// </summary>
+    public long? SnapshotTotalSize { get; set; }
 }
 
 public class TrackDefinition

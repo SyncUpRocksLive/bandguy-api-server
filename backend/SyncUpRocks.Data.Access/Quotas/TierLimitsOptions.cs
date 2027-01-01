@@ -4,6 +4,8 @@ public sealed class TierQuotaOptions
 {
     public int Setlists { get; set; }
     public int Songs { get; set; }
+    /// <summary>Bands this subject may create. Zero is valid: the free tier can join a band but not create one.</summary>
+    public int Bands { get; set; }
     public int ActiveJamSessions { get; set; }
     public int ClientsPerJam { get; set; }
     public int AudioTracksPerSong { get; set; }
@@ -12,6 +14,8 @@ public sealed class TierQuotaOptions
     public int StorageMegabytes { get; set; }
 
     public bool CanCreateSetlist(long currentCount) => currentCount >= 0 && currentCount < Setlists;
+
+    public bool CanCreateBand(long currentCount) => currentCount >= 0 && currentCount < Bands;
 
     public bool CanCreateSongs(long currentCount, int additionalCount) =>
         currentCount >= 0 && additionalCount >= 0 && (long)currentCount + additionalCount <= Songs;
@@ -34,6 +38,7 @@ public sealed class TierQuotaOptions
         limits is not null
         && limits.Setlists > 0
         && limits.Songs > 0
+        && limits.Bands >= 0
         && limits.ActiveJamSessions > 0
         && limits.ClientsPerJam > 0
         && limits.AudioTracksPerSong > 0

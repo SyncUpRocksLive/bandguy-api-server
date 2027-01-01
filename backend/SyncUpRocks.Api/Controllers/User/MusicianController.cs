@@ -57,6 +57,7 @@ public class MusicianController(
         return Ok(new ApiResponseBase<MusicianPlan>(true, new MusicianPlan(tierName, new MusicianPlanLimits(
             limits.Setlists,
             limits.Songs,
+            limits.Bands,
             limits.ActiveJamSessions,
             limits.ClientsPerJam,
             limits.AudioTracksPerSong,
@@ -254,6 +255,22 @@ public class MusicianController(
             return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
 
         var result = await songWriteAccess.SaveSetlistSongs(user.Id, setlistId, songs ?? []);
+        return this.ToApiResponse(result);
+    }
+
+    /// <summary>Setlist pacing: which gaps count in, which ones break, which just go.</summary>
+    [HttpPost("sets/{setlistId}/configuration")]
+    [Authorize(Policy = AuthPolicies.EditSongs)]
+    public async Task<IActionResult> SaveSetlistConfiguration(
+        long setlistId,
+        [FromBody] SetlistConfigurationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var user = await CurrentUser(cancellationToken);
+        if (user is null)
+            return BadRequest(new ApiResponseDefault(false, "Invalid User!"));
+
+        var result = await songWriteAccess.SaveSetlistConfiguration(user.Id, setlistId, request?.Configuration);
         return this.ToApiResponse(result);
     }
 

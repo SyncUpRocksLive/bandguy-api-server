@@ -11,7 +11,8 @@ public record SongOverviewItem(
     int? Tracks = null,
     long? CreatedAtMsUtc = null,
     int? DurationMs = null,
-    string? Configuration = null);
+    string? Configuration = null,
+    long? TotalSizeBytes = null);
 
 public record SetOverviewItem(
     long MusicianId,
@@ -49,7 +50,10 @@ public record SetCompleteItem(
     long Id,
     string Name,
     long CreatedAtMsUtc,
-    SongItem[] Songs);
+    SongItem[] Songs,
+    string? Configuration);
+
+public record SetlistConfigurationRequest(string? Configuration);
 
 public record SongSaveRequest(
     long? Id,

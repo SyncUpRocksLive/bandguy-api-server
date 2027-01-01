@@ -31,7 +31,8 @@ public class SongReadAccess(
                 null,
                 s.CreatedAt.ToUnixTimeMilliseconds(),
                 s.DurationMilliseconds,
-                null))
+                null,
+                s.SnapshotTotalSize))
             .ToArray();
     }
 
@@ -88,7 +89,8 @@ public class SongReadAccess(
             Id: data.Set.Id!.Value,
             Name: data.Set.Name,
             CreatedAtMsUtc: data.Set.CreatedAt.ToUnixTimeMilliseconds(),
-            Songs: songs);
+            Songs: songs,
+            Configuration: data.Set.Configuration);
     }
 
     public async Task<SongItem?> GetSongComplete(long songId)

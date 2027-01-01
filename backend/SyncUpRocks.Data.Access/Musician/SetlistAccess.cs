@@ -84,6 +84,7 @@ public class MusicianSetlistAccess(IOptionsMonitor<ConnectionStrings> _connectio
                 musician_id AS OwnerId,
                 name AS Name,
                 created_at AS CreatedAt,
+                configuration AS Configuration,
                 (SELECT COUNT(*) FROM musician.setlist_songs ss WHERE ss.setlist_id = sl.id) AS SongCount
             FROM musician.setlists sl
             WHERE musician_id = @OwnerId;
@@ -191,6 +192,27 @@ public class MusicianSetlistAccess(IOptionsMonitor<ConnectionStrings> _connectio
             var (Id, Name) = await connection.QuerySingleAsync<(long Id, string Name)>(command.CommandText, command.Parameters, transaction);
             setlistDefinition.Id = Id;
             setlistDefinition.Name = Name;
+        }
+    }
+
+    public async Task SaveSetlistConfiguration(long setlistId, long ownerId, string? configuration,
+        IDbConnection? connection = null, IDbTransaction? transaction = null)
+    {
+        const string sql = @"
+            UPDATE musician.setlists
+                SET configuration = CAST(@Configuration AS JSONB)
+            WHERE id = @SetlistId AND musician_id = @OwnerId;";
+
+        var p = new { SetlistId = setlistId, OwnerId = ownerId, Configuration = configuration };
+
+        if (connection == null)
+        {
+            using var conn = new NpgsqlConnection(_connectionMonitor.CurrentValue.BandguyDatabase);
+            await conn.ExecuteAsync(sql, p);
+        }
+        else
+        {
+            await connection.ExecuteAsync(sql, p, transaction);
         }
     }
 

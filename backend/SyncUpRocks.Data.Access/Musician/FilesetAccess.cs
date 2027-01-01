@@ -110,10 +110,12 @@ public class MusicianFilesetAccess(IOptionsMonitor<ConnectionStrings> _connectio
             {
                 using var conn = new NpgsqlConnection(_connectionMonitor.CurrentValue.BandguyDatabase);
                 await conn.ExecuteAsync(sql, p);
+                await SongSnapshot.RefreshForFilesetAsync(conn, null, filesetDefinition.Id!.Value);
             }
             else
             {
                 await connection.ExecuteAsync(sql, p, transaction);
+                await SongSnapshot.RefreshForFilesetAsync(connection, transaction, filesetDefinition.Id!.Value);
             }
         }
     }
@@ -149,12 +151,14 @@ public class MusicianFilesetAccess(IOptionsMonitor<ConnectionStrings> _connectio
                 var (versionId, versionNumber) = await conn.QuerySingleAsync<(long, int)>(sql, p);
                 filesetVersion.Id = versionId;
                 filesetVersion.VersionNumber = versionNumber;
+                await SongSnapshot.RefreshForFilesetAsync(conn, null, filesetVersion.FilesetId!.Value);
             }
             else
             {
                 var (versionId, versionNumber) = await connection.QuerySingleAsync<(long, int)>(sql, p, transaction);
                 filesetVersion.Id = versionId;
                 filesetVersion.VersionNumber = versionNumber;
+                await SongSnapshot.RefreshForFilesetAsync(connection, transaction, filesetVersion.FilesetId!.Value);
             }
         }
         else

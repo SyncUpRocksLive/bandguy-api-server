@@ -21,6 +21,27 @@ public class TierLimitsOptionsTests
     }
 
     [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void BandLimitAllowsOnlyCreationBelowCap(int currentCount, bool expected)
+    {
+        var options = CreateOptions();
+        options.Bands = 1;
+
+        Assert.Equal(expected, options.CanCreateBand(currentCount));
+    }
+
+    [Fact]
+    public void ZeroBandLimitBlocksCreationButStaysComplete()
+    {
+        var options = CreateOptions();
+        options.Bands = 0;
+
+        Assert.False(options.CanCreateBand(0));
+        Assert.True(TierQuotaOptions.IsComplete(CreateLimits().Musician["Basic"]));
+    }
+
+    [Theory]
     [InlineData(14, 1, true)]
     [InlineData(15, 1, false)]
     [InlineData(14, 2, false)]
@@ -41,8 +62,8 @@ public class TierLimitsOptionsTests
     {
         Musician = new()
         {
-            ["Basic"] = new TierQuotaOptions { Setlists = 5, Songs = 15, ActiveJamSessions = 1, ClientsPerJam = 5, AudioTracksPerSong = 1, AudioUploadMegabytes = 25, AudioBitrateKbps = 64, StorageMegabytes = 30 },
-            ["Silver"] = new TierQuotaOptions { Setlists = 25, Songs = 100, ActiveJamSessions = 2, ClientsPerJam = 8, AudioTracksPerSong = 3, AudioUploadMegabytes = 30, AudioBitrateKbps = 96, StorageMegabytes = 250 }
+            ["Basic"] = new TierQuotaOptions { Setlists = 5, Songs = 15, Bands = 0, ActiveJamSessions = 1, ClientsPerJam = 5, AudioTracksPerSong = 1, AudioUploadMegabytes = 25, AudioBitrateKbps = 64, StorageMegabytes = 30 },
+            ["Silver"] = new TierQuotaOptions { Setlists = 25, Songs = 100, Bands = 1, ActiveJamSessions = 2, ClientsPerJam = 8, AudioTracksPerSong = 3, AudioUploadMegabytes = 30, AudioBitrateKbps = 96, StorageMegabytes = 250 }
         }
     };
 

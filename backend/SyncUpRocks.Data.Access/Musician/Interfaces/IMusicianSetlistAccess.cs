@@ -8,6 +8,11 @@ public class SetlistDefinition
     public long OwnerId { get; set; }
     public string Name { get; set; } = "";
     public DateTimeOffset CreatedAt { get; set; }
+
+    /// <summary>
+    /// ReadOnly - Setlist pacing (per-gap count-in / break), stored as JSONB.
+    /// </summary>
+    public string? Configuration { get; set; }
     
     /// <summary>
     /// ReadOnly - Calculated Column: Number of Songs in the setlist
@@ -43,6 +48,9 @@ public interface IMusicianSetlistAccess
     Task<IList<SetlistSongOverview>> GetSetlistSongsBySetlistId(long setlistId);
 
     Task SaveSetlist(SetlistDefinition setlistDefinition, IDbConnection? connection = null, IDbTransaction? transaction = null);
+
+    /// <summary>Writes only the configuration, so renaming a setlist cannot clear its pacing.</summary>
+    Task SaveSetlistConfiguration(long setlistId, long ownerId, string? configuration, IDbConnection? connection = null, IDbTransaction? transaction = null);
 
     Task DeleteSetlist(long setlistId, long ownerId, IDbConnection? connection = null, IDbTransaction? transaction = null);
 

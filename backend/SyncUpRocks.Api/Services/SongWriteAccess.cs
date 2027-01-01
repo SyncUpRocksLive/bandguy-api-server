@@ -98,6 +98,33 @@ public class SongWriteAccess(
         return AccessResult<bool>.Ok(true);
     }
 
+    /// <summary>
+    /// Setlist pacing (per-gap count-in / break). The frontend owns the shape; the boundary only checks that it is
+    /// a JSON object, within the size cap, with a bounded `transitions` array.
+    /// </summary>
+    public async Task<AccessResult<bool>> SaveSetlistConfiguration(long ownerId, long setlistId, string? configuration)
+    {
+        if (!TryParseConfiguration(
+                configuration,
+                ConfigurationLimits.MaxSetlistConfigurationBytes,
+                "Setlist",
+                out var parsed,
+                out var configurationError))
+            return AccessResult<bool>.BadRequest(configurationError!);
+
+        if (parsed is not null && parsed.TryGetValue("transitions", out var rawTransitions)
+            && rawTransitions is JsonElement transitions
+            && transitions.ValueKind == JsonValueKind.Array
+            && transitions.GetArrayLength() > ConfigurationLimits.MaxSetlistTransitions)
+            return AccessResult<bool>.BadRequest("Too many setlist transitions.");
+
+        if (!await OwnsSetlist(ownerId, setlistId))
+            return AccessResult<bool>.NotFound($"No setlist found with id='{setlistId}'");
+
+        await musicianDataAccess.Setlist.SaveSetlistConfiguration(setlistId, ownerId, configuration);
+        return AccessResult<bool>.Ok(true);
+    }
+
     public async Task<AccessResult<bool>> SaveSetlistSongs(long ownerId, long setlistId, SongOverviewItem[] songs)
     {
         if (songs.Length == 0)

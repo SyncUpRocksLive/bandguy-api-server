@@ -21,7 +21,8 @@ public class MusicianSongAccess(IOptionsMonitor<ConnectionStrings> _connectionMo
                 duration_ms AS DurationMilliseconds,
                 created_at AS CreatedAt,
                 in_trash AS InTrash,
-                configuration AS Configuration
+                configuration AS Configuration,
+                snapshot_total_size AS SnapshotTotalSize
             FROM musician.songs 
             WHERE musician_id = @OwnerId 
                 AND (@IncludeTrash = True OR in_trash = False);
@@ -227,11 +228,13 @@ public class MusicianSongAccess(IOptionsMonitor<ConnectionStrings> _connectionMo
             await conn.OpenAsync();
             using var trans = await conn.BeginTransactionAsync();
             await conn.ExecuteAsync(command.CommandText, command.Parameters, trans);
+            await SongSnapshot.RefreshForSongAsync(conn, trans, songId);
             trans.Commit();
         }
         else
         {
             await connection.ExecuteAsync(command.CommandText, command.Parameters, transaction);
+            await SongSnapshot.RefreshForSongAsync(connection, transaction, songId);
         }
     }
 
@@ -277,10 +280,12 @@ public class MusicianSongAccess(IOptionsMonitor<ConnectionStrings> _connectionMo
             {
                 using var conn = new NpgsqlConnection(_connectionMonitor.CurrentValue.BandguyDatabase);
                 trackDefinition.Id = await conn.QuerySingleAsync<long>(sql, p);
+                await SongSnapshot.RefreshForSongAsync(conn, null, trackDefinition.SongId);
             }
             else
             {
                 trackDefinition.Id = await connection.QuerySingleAsync<long>(sql, p, transaction);
+                await SongSnapshot.RefreshForSongAsync(connection, transaction, trackDefinition.SongId);
             }
         }
         else
@@ -295,10 +300,12 @@ public class MusicianSongAccess(IOptionsMonitor<ConnectionStrings> _connectionMo
             {
                 using var conn = new NpgsqlConnection(_connectionMonitor.CurrentValue.BandguyDatabase);
                 await conn.ExecuteAsync(sql, p);
+                await SongSnapshot.RefreshForSongAsync(conn, null, trackDefinition.SongId);
             }
             else
             {
                 await connection.ExecuteAsync(sql, p, transaction);
+                await SongSnapshot.RefreshForSongAsync(connection, transaction, trackDefinition.SongId);
             }
         }
     }

@@ -23,6 +23,7 @@ public sealed record MusicianPlan(string TierName, MusicianPlanLimits Limits, Mu
 public sealed record MusicianPlanLimits(
     int Setlists,
     int Songs,
+    int Bands,
     int ActiveJamSessions,
     int ClientsPerJam,
     int AudioTracksPerSong,
