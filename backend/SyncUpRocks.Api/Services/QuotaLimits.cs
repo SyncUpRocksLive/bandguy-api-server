@@ -47,6 +47,10 @@ public sealed class QuotaLimits(
     public async Task<TierQuotaOptions> GetLimits(QuotaSubject subject, CancellationToken cancellationToken = default) =>
         ForTier(subject.Kind, await GetTierName(subject, cancellationToken));
 
+    /// <summary>All configured tiers for a subject kind, in appsettings order, for tier comparisons.</summary>
+    public IReadOnlyDictionary<string, TierQuotaOptions> TiersFor(QuotaSubjectKind kind) =>
+        options.CurrentValue.For(kind);
+
     public TierQuotaOptions ForTier(QuotaSubjectKind kind, string? tierName)
     {
         return options.CurrentValue.Find(kind, tierName)

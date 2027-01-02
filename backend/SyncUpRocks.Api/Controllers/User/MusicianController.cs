@@ -54,17 +54,31 @@ public class MusicianController(
         var limits = await quotaLimits.GetLimits(subject, cancellationToken);
         var usage = await musicianDataAccess.GetCurrentUsage(user.Id, cancellationToken: cancellationToken);
 
-        return Ok(new ApiResponseBase<MusicianPlan>(true, new MusicianPlan(tierName, new MusicianPlanLimits(
-            limits.Setlists,
-            limits.Songs,
-            limits.Bands,
-            limits.ActiveJamSessions,
-            limits.ClientsPerJam,
-            limits.AudioTracksPerSong,
-            limits.AudioUploadMegabytes,
-            limits.AudioBitrateKbps,
-            limits.StorageMegabytes), usage)));
+        // Config binding enumerates tier keys alphabetically, so order the ladder explicitly.
+        var tiers = quotaLimits.TiersFor(QuotaSubjectKind.Musician)
+            .OrderBy(tier => tier.Value.TierLevel)
+            .ThenBy(tier => tier.Value.PriceMonthlyUsd)
+            .ThenBy(tier => tier.Value.Songs)
+            .Select(tier => new MusicianTierInfo(tier.Key, tier.Value.PriceMonthlyUsd, ToLimits(tier.Value)))
+            .ToList();
+
+        return Ok(new ApiResponseBase<MusicianPlan>(true, new MusicianPlan(
+            tierName,
+            ToLimits(limits),
+            usage,
+            tiers)));
     }
+
+    private static MusicianPlanLimits ToLimits(TierQuotaOptions limits) => new(
+        limits.Setlists,
+        limits.Songs,
+        limits.Bands,
+        limits.ActiveJamSessions,
+        limits.ClientsPerJam,
+        limits.AudioTracksPerSong,
+        limits.AudioUploadMegabytes,
+        limits.AudioBitrateKbps,
+        limits.StorageMegabytes);
 
     #region reads
 

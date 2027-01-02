@@ -18,7 +18,14 @@ public record MusicianSongComplete(
 public sealed record MusicianCurrentUsage(long Songs, long Sets, long Bands, long TotalDataBytes);
 
 /// <summary>Effective tier and limits for the calling account, so the client can show quota state without guessing.</summary>
-public sealed record MusicianPlan(string TierName, MusicianPlanLimits Limits, MusicianCurrentUsage Usage);
+public sealed record MusicianPlan(
+    string TierName,
+    MusicianPlanLimits Limits,
+    MusicianCurrentUsage Usage,
+    IReadOnlyList<MusicianTierInfo> Tiers);
+
+/// <summary>One configured tier with its nominal pricing, so clients can offer tier comparisons and upsell prompts.</summary>
+public sealed record MusicianTierInfo(string Name, decimal PriceMonthlyUsd, MusicianPlanLimits Limits);
 
 public sealed record MusicianPlanLimits(
     int Setlists,

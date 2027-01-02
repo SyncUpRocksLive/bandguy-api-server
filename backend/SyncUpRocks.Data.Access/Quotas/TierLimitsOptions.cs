@@ -2,6 +2,12 @@ namespace SyncUpRocks.Data.Access.Quotas;
 
 public sealed class TierQuotaOptions
 {
+    /// <summary>Nominal monthly price in USD; 0 means the tier is free (e.g. while the beta has no payments).</summary>
+    public decimal PriceMonthlyUsd { get; set; }
+
+    /// <summary>Ladder position, 1 = lowest. Config-only sort key; not sent to clients.</summary>
+    public int TierLevel { get; set; }
+
     public int Setlists { get; set; }
     public int Songs { get; set; }
     /// <summary>Bands this subject may create. Zero is valid: the free tier can join a band but not create one.</summary>
@@ -41,7 +47,7 @@ public sealed class TierQuotaOptions
         && limits.Bands >= 0
         && limits.ActiveJamSessions > 0
         && limits.ClientsPerJam > 0
-        && limits.AudioTracksPerSong > 0
+        && limits.AudioTracksPerSong >= 0
         && limits.AudioUploadMegabytes > 0
         && limits.AudioBitrateKbps > 0
         && limits.StorageMegabytes > 0;
